@@ -1,0 +1,36 @@
+name: iOS device unsigned build
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  build:
+    if: github.repository == 'vermilionjack/NutriChad'
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: microsoft
+          java-version: 17
+      - name: Build unsigned iPhone app (no simulator)
+        run: |
+          xcodebuild -version
+          xcodebuild -project iosApp/NutriChad.xcodeproj -scheme NutriChad \
+            -configuration Debug -destination 'generic/platform=iOS' -sdk iphoneos \
+            -derivedDataPath "$RUNNER_TEMP/NutriChadBuild" \
+            CODE_SIGNING_ALLOWED=NO -jobs 2 build
+          app="$RUNNER_TEMP/NutriChadBuild/Build/Products/Debug-iphoneos/NutriChad.app"
+          test -f "$app/NutriChad"
+          test -f "$app/Frameworks/NutriChadShared.framework/NutriChadShared"
+          file "$app/NutriChad" "$app/Frameworks/NutriChadShared.framework/NutriChadShared"
+          ditto -c -k --sequesterRsrc --keepParent "$app" "$RUNNER_TEMP/NutriChad-unsigned.zip"
+          shasum -a 256 "$RUNNER_TEMP/NutriChad-unsigned.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NutriChad-unsigned-app
+          path: ${{ runner.temp }}/NutriChad-unsigned.zip
+          if-no-files-found: error
+          retention-days: 7
