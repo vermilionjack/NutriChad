@@ -4,17 +4,26 @@ This experimental fork retains the existing Android app and takes its nutrition 
 
 ## Build and run
 
-Requirements: Apple Silicon Mac, full Xcode with iOS SDK and a simulator runtime, JDK 17+ (the Gradle wrapper is included). The first Kotlin/Native build needs access to Gradle/Maven dependencies. The isolated shared build uses Kotlin 2.5.0 and Gradle 8.14.3 to support Xcode 27; the Android root keeps its original versions. iOS 17+ SDK target. On a physical phone, select your own development team in Signing & Capabilities; no credentials or signing profiles are included.
+Requirements: Apple Silicon Mac, full Xcode with iOS SDK, JDK 17+ (the Gradle wrapper is included). The simulator runtime is optional; a generic device build and physical iPhone installation do not require it. The first Kotlin/Native build needs access to Gradle/Maven dependencies. The isolated shared build uses Kotlin 2.5.0 and Gradle 8.14.3 to support Xcode 27; the Android root keeps its original versions. iOS 17+ SDK target. On a physical phone, select your own development team in Signing & Capabilities; no credentials or signing profiles are included.
 
 1. Clone this fork and check out `ios-minimal`.
-2. Open `iosApp/NutriChad.xcodeproj` in Xcode. Select the NutriChad scheme and an iPhone simulator; Run (Cmd+R). The first build script builds and embeds the Kotlin framework automatically.
+2. Open `iosApp/NutriChad.xcodeproj` in Xcode. Select the NutriChad scheme and either a connected iPhone (with your own signing team) or a simulator; Run (Cmd+R). The first build script builds and embeds the Kotlin framework automatically.
 3. For regression tests, from the checkout root:
 
    ```sh
    ./shared/gradlew -p shared jvmTest
-   ./shared/gradlew -p shared iosSimulatorArm64Test  # requires a working iOS simulator SDK/runtime
+   ./shared/gradlew -p shared compileKotlinIosArm64  # native iPhone source compile
+   ./shared/gradlew -p shared iosSimulatorArm64Test  # optional, requires simulator runtime
    ./gradlew :app:testDebugUnitTest          # requires Android SDK 35
    ```
+
+CLI device build without a simulator (unsigned, for a subsequent local development signature):
+
+```sh
+xcodebuild -project iosApp/NutriChad.xcodeproj -scheme NutriChad \
+  -configuration Debug -sdk iphoneos -destination 'generic/platform=iOS' \
+  CODE_SIGNING_ALLOWED=NO build
+```
 
 CLI build on a configured simulator host:
 
@@ -35,6 +44,6 @@ This first port is deliberately manual/offline only. It does not yet expose the 
 
 ## Verification status
 
-On the available Mac the Gradle JVM suite passed 15/15, including 12 unchanged upstream diary/goal/sync tests, the shared model tests and a manual-diary add/edit/delete/goal/reload scenario. The Swift source parses and Xcode project plist lints. The full Xcode iPhone SDK and simulator runtime were not available together on the development hosts, so the iOS framework/app compile, native decimal test, launch, on-device persistence and full Android SDK build have **not** been verified. This is a source-ready port branch, not an IPA or a claim that the iPhone app has been run.
+The Gradle JVM suite passed 15/15, including 12 unchanged upstream diary/goal/sync tests, the shared model tests and a manual-diary add/edit/delete/goal/reload scenario. The Kotlin/Native `compileKotlinIosArm64` and `linkDebugFrameworkIosArm64` targets passed. The full SwiftUI iPhone device build succeeded with Xcode 27.1 (source revision `f32635d`), including the ARM64 executable and embedded Kotlin framework; the resulting local development build passed signature and entitlement verification. No simulator was required. The native decimal simulator test, physical-device launch and persistence, and full Android SDK build have **not** been verified. No personal provisioning profile or signed IPA is published here.
 
 On an SDK-ready Mac, acceptance: run the above tests, build and launch, add a 150 g entry with 130 kcal/100 g (195 kcal), edit to 50 g (65 kcal), set a goal, reopen the app and confirm the same date and entry/goal, delete the entry, and verify another date remains empty.
