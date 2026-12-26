@@ -14,3 +14,8 @@ local.properties
 /qa/
 /design/
 /README.md
+
+# Xcode local state
+xcuserdata/
+*.xcuserstate
+DerivedData/

@@ -31,16 +31,6 @@ fun factor(from:String,to:String,density:String=""):Long? =
 internal fun Portion.baseQuantity() = inBase?.toBigDecimal()
     ?: BigDecimal.valueOf(amount,6)*BigDecimal.valueOf(factor,6)
 
-private val positiveDecimal=Regex("""[0-9]{1,18}(?:\.[0-9]{1,42})?""")
-internal fun Portion.checkLinks() {
-    fun valid(s:String)=positiveDecimal.matches(s) && s.toBigDecimal().signum()>0
-    require(links.size<=256 && links.all { (id,value) ->
-        (id in units || id.startsWith("named:") && id.length in 7..106 && id.none(Char::isISOControl)) && valid(value)
-    })
-    require(unit in units || unit in links)
-    require(inBase==null || valid(inBase))
-}
-
 // Preserve an exact quantity independently of the six-place amount shown in the editor.
 @Serializable
 internal data class AmountDraft(val base:String,val unit:String,val text:String,
