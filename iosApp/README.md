@@ -4,15 +4,15 @@ This experimental fork retains the existing Android app and takes its nutrition 
 
 ## Build and run
 
-Requirements: Apple Silicon Mac, full Xcode with iOS SDK and a simulator runtime, JDK 17+ (the Gradle wrapper is included). The first Kotlin/Native build needs access to Gradle/Maven dependencies. iOS 17+ SDK target. On a physical phone, select your own development team in Signing & Capabilities; no credentials or signing profiles are included.
+Requirements: Apple Silicon Mac, full Xcode with iOS SDK and a simulator runtime, JDK 17+ (the Gradle wrapper is included). The first Kotlin/Native build needs access to Gradle/Maven dependencies. The isolated shared build uses Kotlin 2.5.0 and Gradle 8.14.3 to support Xcode 27; the Android root keeps its original versions. iOS 17+ SDK target. On a physical phone, select your own development team in Signing & Capabilities; no credentials or signing profiles are included.
 
 1. Clone this fork and check out `ios-minimal`.
 2. Open `iosApp/NutriChad.xcodeproj` in Xcode. Select the NutriChad scheme and an iPhone simulator; Run (Cmd+R). The first build script builds and embeds the Kotlin framework automatically.
 3. For regression tests, from the checkout root:
 
    ```sh
-   ./gradlew -p shared jvmTest
-   ./gradlew -p shared iosSimulatorArm64Test  # requires a working iOS simulator SDK/runtime
+   ./shared/gradlew -p shared jvmTest
+   ./shared/gradlew -p shared iosSimulatorArm64Test  # requires a working iOS simulator SDK/runtime
    ./gradlew :app:testDebugUnitTest          # requires Android SDK 35
    ```
 
