@@ -2,10 +2,10 @@ package app.nutrichad
 
 import platform.Foundation.NSDecimalNumber
 import platform.Foundation.NSDecimalNumberHandler
-import platform.Foundation.NSRoundPlain
+import platform.Foundation.NSRoundingMode
 
 private object AppleDecimal : DecimalMath<NSDecimalNumber> {
-    private fun handler(scale: Int) = NSDecimalNumberHandler(roundingMode=NSRoundPlain,scale=scale.toShort(),
+    private fun handler(scale: Int) = NSDecimalNumberHandler(roundingMode=NSRoundingMode.NSRoundPlain,scale=scale.toShort(),
         raiseOnExactness=false,raiseOnOverflow=true,raiseOnUnderflow=false,raiseOnDivideByZero=true)
     override fun decimal(text: String) = NSDecimalNumber(string=text)
     override fun multiply(left: NSDecimalNumber, right: NSDecimalNumber) = left.decimalNumberByMultiplyingBy(right)
