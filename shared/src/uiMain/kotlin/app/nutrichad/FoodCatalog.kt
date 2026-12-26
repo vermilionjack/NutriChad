@@ -46,7 +46,7 @@ private fun measure(text:String?):Portion? {
 
 private fun String.servingKey() = trim().lowercase()
 
-private fun List<ServingOption>.consistentOptions() = groupBy { it.title.servingKey() }.values
+internal fun List<ServingOption>.consistentOptions() = groupBy { it.title.servingKey() }.values
     .mapNotNull { group ->
         val option=group.first()
         option.takeIf {
