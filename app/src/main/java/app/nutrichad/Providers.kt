@@ -12,7 +12,7 @@ import javax.crypto.spec.GCMParameterSpec
 import javax.net.ssl.HttpsURLConnection
 import kotlinx.serialization.json.*
 
-private class Vault(context: Context,namespace:String) {
+internal class ProviderVault(context: Context,namespace:String) {
     private val prefs = context.getSharedPreferences(namespace,Context.MODE_PRIVATE)
     private fun key(): SecretKey {
         val alias = "nutrichad.connections"
@@ -45,7 +45,7 @@ private class Vault(context: Context,namespace:String) {
     }
 }
 
-private fun request(url: String,auth: String,body: JsonObject? = null,method: String = "GET", headers: Map<String,String> = emptyMap()): String {
+internal fun providerRequest(url: String,auth: String,body: JsonObject? = null,method: String = "GET", headers: Map<String,String> = emptyMap()): String {
     val c = URI(url).toURL().openConnection() as HttpsURLConnection
     try {
         c.instanceFollowRedirects = false
@@ -66,130 +66,26 @@ private fun request(url: String,auth: String,body: JsonObject? = null,method: St
     } finally { c.disconnect() }
 }
 
-interface FoodLookup {
-    fun connected(name: String): Boolean
-    fun search(query: String,page:Int=0): List<FoodHit>
-    fun detail(query:String,id:Long):FoodHit
 
+internal class ProviderStatus(context:Context,namespace:String) {
+    private val prefs=context.getSharedPreferences(namespace,Context.MODE_PRIVATE)
+    fun get(day:String)=prefs.getString(day,null)
+    fun clear()=prefs.edit().clear().commit()
+    fun remove(day:String)=prefs.edit().remove(day).commit()
+    fun put(day:String,value:String)=prefs.edit().putString(day,value).commit()
 }
-interface WorkoutSource {
-    fun connected(name: String): Boolean
-    fun download(day: LocalDate,start: LocalDate = day): List<Workout>
-}
-class Providers(context: Context,namespace:String="connections",
-    private val intervalRequest:(String,String,JsonObject?,String)->String = { url,auth,body,method ->
-        request(url,auth,body,method)
-    }) : FoodLookup, WorkoutSource {
-    private val vault = Vault(context,namespace)
-    private val status=context.getSharedPreferences("$namespace.status",Context.MODE_PRIVATE)
-    val statusChanges=kotlinx.coroutines.flow.MutableStateFlow(0)
-    fun synced(day:String,revision:String) = status.getString(day,null)==revision
-    private fun clearStatus() {
-        check(status.edit().clear().commit())
-        statusChanges.value++
+internal class ProviderLock { private val lock=Any(); fun <T> locked(action:()->T):T=synchronized(lock,action) }
+internal fun providerBase64(bytes:ByteArray)=Base64.encodeToString(bytes,Base64.NO_WRAP)
+internal fun providerValidOrigin(origin:String):Boolean=runCatching {
+    val uri=URI(origin);uri.scheme=="https" && uri.host!=null && uri.userInfo==null && uri.path.isNullOrEmpty() && uri.query==null && uri.fragment==null
+}.getOrDefault(false)
+internal fun providerCountry()=java.util.Locale.getDefault().country
+internal fun providerLanguage()=java.util.Locale.getDefault().language
+internal class ProviderDirectFood {
+    private val mobile=FatSecret(details={ id,headers -> providerRequest("https://android.fatsecret.com/android/RecipeAndroidPage.aspx?rid=$id&images=true","",headers=headers) }) { path,headers,body ->
+        Json.parseToJsonElement(providerRequest("https://app.ftscrt.com/api/$path","",body,"POST",headers))
     }
-    private val mobile = FatSecret(details = { id,headers ->
-        request("https://android.fatsecret.com/android/RecipeAndroidPage.aspx?rid=$id&images=true","",headers=headers)
-    }) { path,headers,body ->
-        Json.parseToJsonElement(request("https://app.ftscrt.com/api/$path","",body,"POST",headers))
-    }
-    @Synchronized fun connectMobile(user: String,password: String,deviceId: String) {
-        vault.save("food",mobile.login(user,password,deviceId).toString())
-    }
-    private val root = "https://intervals.icu/api/v1/athlete/0"
-    override fun connected(name: String) = vault.has(name)
-    @Synchronized fun disconnect(name: String) { vault.remove(name); if(name=="icu") clearStatus() }
-    private fun auth(key: String) = "Basic "+Base64.encodeToString("API_KEY:$key".toByteArray(),Base64.NO_WRAP)
-    @Synchronized fun connect(key: String) {
-        require(key.isNotBlank())
-        val account = Json.parseToJsonElement(intervalRequest(root,auth(key),null,"GET")).jsonObject
-        check(!account["id"]?.jsonPrimitive?.contentOrNull.isNullOrBlank())
-        clearStatus()
-        vault.save("icu",key)
-    }
-    @Synchronized override fun download(day: LocalDate,start: LocalDate): List<Workout> {
-        val url = "$root/activities?oldest=$start&newest=${day.plusDays(1)}&fields=id,start_date_local,type,elapsed_time,moving_time,calories"
-        return activities(intervalRequest(url,auth(checkNotNull(vault.get("icu"))),null,"GET"),day,start)
-    }
-    private fun readDay(day: LocalDate,key: String): JsonObject {
-        val current = Json.parseToJsonElement(intervalRequest("$root/wellness/$day",auth(key),null,"GET")).jsonObject
-        check(current["id"]?.jsonPrimitive?.content == day.toString())
-        return current
-    }
-    @Synchronized fun sync(store:Store,active:()->Boolean = { true }):Update {
-        check(active() && connected("icu"))
-        val today=store.diary.today()
-        val day=today.toString()
-        val revision=store.revision(day)
-        check(status.edit().remove(day).commit())
-        statusChanges.value++
-        val totals=store.totals(today)
-        fun current(date:LocalDate):JsonObject {
-            check(date==today && store.revision(day)==revision) { "day_changed" }
-            return totals.values
-        }
-        val result=syncToday(store.diary::today, ::current, ::review) { plan,verify ->
-            upload(plan) { check(active()); verify() }
-        }.copy(totals=totals)
-        check(active() && store.diary.today()==today && store.revision(day)==revision) { "day_changed" }
-        if(result.conflicts.isEmpty()) {
-            check(status.edit().putString(day,revision).commit())
-            statusChanges.value++
-        }
-        return result
-    }
-    private fun review(day: LocalDate,desired: JsonObject): Review {
-        val key = checkNotNull(vault.get("icu"))
-        val receipt = "icu/${key.toByteArray().digest()}/$day"
-        val previous = Json.parseToJsonElement(vault.get(receipt) ?: "{}").jsonObject
-        if (desired.isEmpty() && previous.isEmpty()) return Review(day,Update(buildJsonObject {},emptySet()),buildJsonObject {})
-        val current = readDay(day,key)
-        val plan = planNutrition(desired,current,previous)
-        val retained=previous.filter { (k,v) -> sameNumber(current[k],v) }
-        if(retained.size!=previous.size) vault.save(receipt,JsonObject(retained).toString())
-        return Review(day,plan,JsonObject(current.filterKeys { it in nutritionFields }))
-    }
-    private fun upload(review: Review,verify:()->Unit): Update {
-        val day = review.day
-        val key = checkNotNull(vault.get("icu"))
-        val url = "$root/wellness/$day"
-        val receipt = "icu/${key.toByteArray().digest()}/$day"
-        val previous = Json.parseToJsonElement(vault.get(receipt) ?: "{}").jsonObject
-        val current = readDay(day,key)
-        val plan = review.recheck(current)
-        val retained = previous.filter { (k,v) -> sameNumber(current[k],v) }
-        val accepted = if (plan.patch.isEmpty()) emptyMap() else {
-            verify()
-            val result = Json.parseToJsonElement(intervalRequest(url,auth(key),plan.patch,"PUT")).jsonObject
-            val confirmed=if(plan.patch.all { (k,v) -> k in result && sameField(result[k],v) }) result
-                else readDay(day,key)
-            plan.patch.filter { (k,v) -> sameField(confirmed[k],v) }
-        }
-        vault.save(receipt,JsonObject((retained+accepted).filterValues { it!=JsonNull }).toString())
-        check(accepted.size == plan.patch.size)
-        return plan
-    }
-    @Synchronized fun connectFood(origin: String,token: String) {
-        val uri = URI(origin)
-        require(uri.scheme == "https" && uri.host != null && uri.userInfo == null &&
-            uri.path.isNullOrEmpty() && uri.query == null && uri.fragment == null && token.isNotBlank())
-        check(Json.parseToJsonElement(request("$origin/health","Bearer $token")).jsonObject["ok"] == JsonPrimitive(true))
-        vault.save("food","$origin\n$token")
-    }
-
-    override fun detail(query:String,id:Long):FoodHit {
-        val session=Json.parseToJsonElement(checkNotNull(vault.get("food"))).jsonObject
-        return mobile.detail(session,id,query,java.util.Locale.getDefault())
-    }
-    override fun search(query: String,page:Int): List<FoodHit> {
-        if(query.isBlank()) return emptyList()
-        val saved = checkNotNull(vault.get("food"))
-        if (saved.startsWith("{")) return mobile.search(Json.parseToJsonElement(saved).jsonObject,query,java.util.Locale.getDefault(),page)
-        require(query.trim().length<=120 && page==0)
-        val (origin,token) = saved.split('\n')
-        val body = proxyQuery(query.trim(),java.util.Locale.getDefault())
-        val rows=Json.parseToJsonElement(request("$origin/search","Bearer $token",body,"POST")).jsonArray
-        if("barcode" in body) return foodRows(rows).take(1).withCode(query.trim()).map { it.copy(detailed=true) }
-        return rows.take(15).map { FoodHit(it.jsonPrimitive.content.take(500)) }
-    }
+    fun login(user:String,password:String,deviceId:String)=mobile.login(user,password,deviceId).toString()
+    fun detail(saved:String,query:String,id:Long)=mobile.detail(Json.parseToJsonElement(saved).jsonObject,id,query,java.util.Locale.getDefault())
+    fun search(saved:String,query:String,page:Int)=mobile.search(Json.parseToJsonElement(saved).jsonObject,query,java.util.Locale.getDefault(),page)
 }

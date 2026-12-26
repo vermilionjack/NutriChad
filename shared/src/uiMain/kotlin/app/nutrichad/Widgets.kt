@@ -14,21 +14,17 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.res.stringResource as tr
 import androidx.compose.ui.semantics.Role as UiRole
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.*
-import java.time.*
-import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.*
 
 val colors: Palette @Composable get() = LocalPalette.current
 val rounded = RoundedCornerShape(14.dp)
-@Composable fun LocalDate.label(pattern: String) = format(DateTimeFormatter.ofPattern(pattern,androidx.compose.ui.platform.LocalConfiguration.current.locales[0]))
+@Composable fun LocalDate.label(pattern: String) = uiFormatDay(this,pattern,uiContext())
 @Composable fun Label(s: String, role: Role = Role.text, size: Int = 14, bold: Boolean = false) =
     Label(s,role,size,bold,Modifier)
 @Composable fun Label(s: String, role: Role, size: Int, bold: Boolean, modifier: Modifier) {
@@ -86,26 +82,16 @@ val rounded = RoundedCornerShape(14.dp)
             unfocusedBorderColor = colors[Role.line],focusedLabelColor=colors[tone ?: Role.active],unfocusedLabelColor = colors[tone ?: Role.hint]))
 }
 @Composable fun PhotoView(id: String?, store: Store, size:Dp=44.dp,modifier:Modifier=Modifier.size(size).clip(RoundedCornerShape(6.dp))) {
-    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val ctx = uiContext()
     if (id == null) return
     val pixels=with(LocalDensity.current) { size.roundToPx() }
-    val image by produceState<android.graphics.Bitmap?>(null,id,pixels) {
-        value = withContext(Dispatchers.IO) {
-            store.image(id)?.let { bytes ->
-                val options=android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds=true; inSampleSize=1 }
-                android.graphics.BitmapFactory.decodeByteArray(bytes,0,bytes.size,options)
-                options.inJustDecodeBounds=false
-                while(minOf(options.outWidth,options.outHeight)/options.inSampleSize >= pixels*2) {
-                    options.inSampleSize*=2
-                }
-                android.graphics.BitmapFactory.decodeByteArray(bytes,0,bytes.size,options)
-            }
-        }
+    val image by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null,id,pixels) {
+        value = withContext(Dispatchers.IO) { store.image(id)?.let { uiDecodePhoto(it,pixels) } }
     }
-    image?.let { Image(it.asImageBitmap(),ctx.getString(R.string.photo),modifier,contentScale=androidx.compose.ui.layout.ContentScale.Crop) }
+    image?.let { Image(it,ctx.getString(R.string.photo),modifier,contentScale=androidx.compose.ui.layout.ContentScale.Crop) }
 }
 @Composable fun FoodRow(item: Item, time: String, symbol: String, open: () -> Unit, click: () -> Unit) {
-    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val ctx = uiContext()
     val name = item.snapshot.name.ifBlank { ctx.getString(R.string.unnamed, time) }
     val portion = "${ctx.localized(item.portion.amount.raw())} ${ctx.unitName(item.portion.unit)}"
     val kcal = ctx.localized(listOf(item).total(0))
@@ -158,7 +144,7 @@ val rounded = RoundedCornerShape(14.dp)
 val macroRoles=listOf(Role.energy,Role.protein,Role.fat,Role.carbs)
 
 @Composable fun NutrientLine(item:Item) {
-    val ctx=androidx.compose.ui.platform.LocalContext.current
+    val ctx=uiContext()
     val labels=listOf(R.string.short_kcal,R.string.short_p,R.string.short_f,R.string.short_c)
     Text(androidx.compose.ui.text.buildAnnotatedString {
         for(i in listOf(1,2,3,0)) {
@@ -176,7 +162,7 @@ internal val diaryRadius=10.dp
 
 @Composable fun DiaryCells(items:List<Item>?,open:(()->Unit)?=null,selected:Boolean=false,
                           name:String?=null,photo:String?=null,watermark:Boolean=false,actions:(@Composable ()->Unit)?=null,product:@Composable RowScope.()->Unit) {
-    val ctx=androidx.compose.ui.platform.LocalContext.current
+    val ctx=uiContext()
     val isFood=open!=null
     val titles=listOf(R.string.short_p,R.string.short_f,R.string.short_c,R.string.short_kcal)
     val values=remember(items) {
@@ -184,7 +170,7 @@ internal val diaryRadius=10.dp
             group.total(i).replace(",0*","*").removeSuffix(",0")
         } }
     }
-    val tall=androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp>=700
+    val tall=uiScreenHeightDp()>=700
     val shape=RoundedCornerShape(diaryRadius)
     val card=if(open==null) Modifier else Modifier.padding(bottom=diaryGap).clip(shape)
         .then(if(selected) Modifier.border(1.dp,colors[Role.active],shape) else Modifier)
@@ -199,7 +185,7 @@ internal val diaryRadius=10.dp
     }
     Box(Modifier.fillMaxWidth().then(meal).then(card)) {
         if(photo!=null) Box(Modifier.matchParentSize()) {
-            PhotoView(photo,(ctx.applicationContext as NutriApp).store,thumb,Modifier.width(thumb).fillMaxHeight().clip(shape).border(1.dp,colors[Role.itemName].copy(alpha=.28f),shape))
+            PhotoView(photo,uiComposeStore(),thumb,Modifier.width(thumb).fillMaxHeight().clip(shape).border(1.dp,colors[Role.itemName].copy(alpha=.28f),shape))
         }
         Row(Modifier.fillMaxWidth().padding(start=10.dp)
             .heightIn(min=if(isFood) { if(tall) 54.dp else 40.dp } else if(tall) 22.dp else 20.dp),
@@ -223,7 +209,7 @@ internal val diaryRadius=10.dp
 }
 
 @Composable fun DiaryLine(item:Item,time:String,open:()->Unit,repeat:()->Unit,delete:()->Unit) {
-    val ctx=androidx.compose.ui.platform.LocalContext.current
+    val ctx=uiContext()
     var menu by remember { mutableStateOf(false) }
     var ask by remember { mutableStateOf(false) }
     val name=item.snapshot.name.ifBlank { tr(R.string.unnamed,time) }
@@ -245,14 +231,14 @@ internal val diaryRadius=10.dp
 }
 
 @Composable fun Summary(rows:List<DiaryRow>,settings:Settings,day:String,toggle:(Boolean)->Unit,workouts:()->Unit) {
-    val ctx=androidx.compose.ui.platform.LocalContext.current
+    val ctx=uiContext()
     val stats=remember(rows,settings,day) { rows.map { it.second.item }.progress(settings,day) }
     val percent=settings.showPercent
     val energy=stats.first()
     val goal=settings.target(day)
     val extra=settings.workouts.filter { it.date==day }.sumOf { it.extra.toLong() }
     val last=rows.maxOfOrNull { it.time().toLocalTime() }?.toString()?.take(5) ?: "—"
-    val compact=androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp<700
+    val compact=uiScreenHeightDp()<700
     Column(Modifier.background(colors[Role.summaryBg],rounded).padding(horizontal=6.dp,vertical=if(compact) 3.dp else 5.dp),
         verticalArrangement=Arrangement.spacedBy(if(compact) 1.dp else 2.dp)) {
         Row(verticalAlignment=Alignment.CenterVertically) {
@@ -275,7 +261,7 @@ internal val diaryRadius=10.dp
             listOf(R.string.short_p,R.string.short_f,R.string.short_c).forEachIndexed { i,id ->
                 val role=listOf(Role.protein,Role.fat,Role.carbs)[i]
                 val stat=stats[i+1]
-                val target=stat.target?.setScale(1,java.math.RoundingMode.HALF_UP)?.stripTrailingZeros()?.toPlainString()
+                val target=stat.target?.setScale(1,UiHalfUp)?.stripTrailingZeros()?.toPlainString()
                 val suffix=if(percent) "" else (target?.let { "/"+ctx.localized(it) } ?: "")+tr(R.string.grams)
                 Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(2.dp)) {
                     Label(tr(id)+" "+ctx.localized(stat.value(percent))+suffix,role,12,true)

@@ -1,22 +1,16 @@
 package app.nutrichad
 import androidx.compose.ui.unit.sp
 
-import android.graphics.BitmapFactory
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.stringResource as tr
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import java.net.URI
-import javax.net.ssl.HttpsURLConnection
 
 internal class SearchState(val auto:Boolean) {
     val manual get()=!auto && attempt==0
@@ -32,7 +26,7 @@ internal class SearchState(val auto:Boolean) {
     if(api==null) return null
     val requests=remember(api) { Mutex() }
     if(text.isBlank() || !api.connected("food")) return null
-    val auto=LocalContext.current.getSharedPreferences("lookup",android.content.Context.MODE_PRIVATE).getBoolean("auto",true)
+    val auto=uiLookupAuto(uiContext())
     val state=remember(api,text,auto) { SearchState(auto) }
     if(state.manual) return state
     LaunchedEffect(state,state.page,state.attempt) {
@@ -58,7 +52,7 @@ internal class SearchState(val auto:Boolean) {
 }
 
 @Composable fun Comparison(p:Product) {
-    val ctx=LocalContext.current
+    val ctx=uiContext()
     val unit=if(factor("г",p.base.unit)!=null) "г" else "мл"
     p.comparison()?.let { values ->
         androidx.compose.material3.Text(androidx.compose.ui.text.buildAnnotatedString {
@@ -88,7 +82,7 @@ internal fun LazyListScope.remoteResults(state:SearchState,choose:(FoodHit)->Uni
             Column(Modifier.weight(1f)) {
                 SourceBadge(false)
                 Label(p.name,Role.foodText,14,true)
-                val ctx=LocalContext.current
+                val ctx=uiContext()
                 Label(tr(R.string.per,ctx.localized(p.base.amount.raw()),ctx.unitName(p.base.unit)),Role.hint,12)
                 NutrientLine(Item(p))
                 Comparison(p)
@@ -111,30 +105,8 @@ internal fun LazyListScope.remoteResults(state:SearchState,choose:(FoodHit)->Uni
     }
 }
 
-private fun thumbnail(url:String):android.graphics.Bitmap? {
-    val uri=URI(url)
-    require(uri.scheme=="https" && uri.userInfo==null && uri.port in listOf(-1,443) &&
-        uri.host in setOf("m.ftscrt.com","a.ftscrt.com","static.fatsecret.com","www.fatsecret.com"))
-    val c=uri.toURL().openConnection() as HttpsURLConnection
-    try {
-        c.instanceFollowRedirects=false
-        c.useCaches=false
-        c.connectTimeout=4000
-        c.readTimeout=5000
-        check(c.responseCode==200)
-        val data=c.inputStream.use { it.limited(2097152) }
-        val opts=BitmapFactory.Options().apply { inJustDecodeBounds=true }
-        BitmapFactory.decodeByteArray(data,0,data.size,opts)
-        require(opts.outWidth in 1..8192 && opts.outHeight in 1..8192)
-        opts.inJustDecodeBounds=false
-        while(maxOf(opts.outWidth,opts.outHeight)/opts.inSampleSize.coerceAtLeast(1)>512)
-            opts.inSampleSize=opts.inSampleSize.coerceAtLeast(1)*2
-        return BitmapFactory.decodeByteArray(data,0,data.size,opts)
-    } finally { c.disconnect() }
-}
-
 @Composable fun FoodDetail(api:FoodLookup,query:String,hit:FoodHit,close:()->Unit,catalog:List<Product> = emptyList(),saveRemote:((Product)->Unit)?=null,choose:(Product,Portion)->Unit) {
-    val ctx=LocalContext.current
+    val ctx=uiContext()
     val original=requireNotNull(hit.product)
     var detail by remember(hit) { mutableStateOf(hit) }
     var busy by remember(hit) { mutableStateOf(!hit.detailed && hit.remoteId!=null) }
@@ -148,7 +120,7 @@ private fun thumbnail(url:String):android.graphics.Bitmap? {
     }
     val raw=detail.product?.copy(name=original.name,codes=original.codes) ?: original
     val key=remember(hit,raw) {
-        hit.remoteId?.let { "fs/$it" } ?: ("fs/"+listOf(raw.name,raw.base,raw.nutrients).toString().toByteArray().digest())
+        hit.remoteId?.let { "fs/$it" } ?: ("fs/"+listOf(raw.name,raw.base,raw.nutrients).toString().encodeToByteArray().digest())
     }
     val local by produceState<Product?>(null,catalog,key,raw) {
         value=withContext(Dispatchers.Default) { catalog.firstOrNull {
@@ -156,18 +128,18 @@ private fun thumbnail(url:String):android.graphics.Bitmap? {
         } }
     }
     val p=raw.copy(saved=false,providerKey=key)
-    val photo by produceState<android.graphics.Bitmap?>(null,detail.image) {
-        detail.image?.let { url -> value=withContext(Dispatchers.IO) { runCatching { thumbnail(url) }.getOrNull() } }
+    val photo by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null,detail.image) {
+        detail.image?.let { url -> value=withContext(Dispatchers.IO) { runCatching { uiThumbnail(url) }.getOrNull() } }
     }
     val labels=listOf(tr(R.string.kcal),tr(R.string.protein_g),tr(R.string.fat_g),tr(R.string.carbs_g))+
-        ctx.resources.getStringArray(R.array.extra_names)
+        uiStrings(ctx,R.array.extra_names)
     AlertDialog(onDismissRequest=close,title={ Text(p.name) },text={
         Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(6.dp)) {
             SourceBadge(false)
             if(busy) LinearProgressIndicator()
             else if(local!=null) Label(tr(R.string.local_saved),Role.active,14,true)
             if(failed) Label(tr(R.string.detail_error),Role.warning)
-            photo?.let { Image(it.asImageBitmap(),null,Modifier.height(120.dp)) }
+            photo?.let { Image(it,null,Modifier.height(120.dp)) }
             Label(tr(R.string.per,p.base.amount.raw(),ctx.unitName(p.base.unit)),Role.energy)
             labels.forEachIndexed { i,name ->
                 val v=if(i<4) p.nutrients.values()[i] else p.nutrients.extras[i]
@@ -189,7 +161,7 @@ private fun thumbnail(url:String):android.graphics.Bitmap? {
             Action(tr(R.string.use_serving),Modifier.fillMaxWidth(),primary=true) { choose(p,p.last) }
             if(!busy && local==null && saveRemote!=null) {
                 Action(tr(R.string.save_locally),Modifier.fillMaxWidth()) {
-                    saveRemote(p.copy(id=java.util.UUID.randomUUID().toString(),saved=true))
+                    saveRemote(p.copy(id=coreUuid(),saved=true))
                 }
             }
             TextButton(onClick=close,modifier=Modifier.fillMaxWidth(),shape=rounded) { Text(tr(R.string.close)) }

@@ -1,44 +1,13 @@
 package app.nutrichad
 
 import android.app.job.*
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.clickable
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import android.content.ComponentName
 import android.content.Context
-import androidx.compose.foundation.layout.*
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.Switch
-import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.stringResource
 import kotlinx.coroutines.*
-import kotlinx.serialization.json.jsonPrimitive
-import androidx.compose.ui.unit.dp
 
 private const val JOB=4140
 private val lastSync=kotlinx.coroutines.flow.MutableStateFlow<String>("")
 
-private fun NutriApp.describe(update:Update):String {
-    val summary=update.totals ?: return getString(R.string.no_updates)
-    val labels=listOf(R.string.kcal,R.string.protein_g,R.string.fat_g,R.string.carbs_g)
-    return buildString {
-        append(if(update.patch.isEmpty() && update.conflicts.isEmpty()) getString(R.string.no_updates)
-            else getString(R.string.sent,update.patch.size,update.conflicts.size))
-        nutritionFields.forEachIndexed { i,name ->
-            val value=summary.values[name]?.jsonPrimitive?.content
-            append("\n"+getString(labels[i])+"  ")
-            append(value?.let { localized(it.toBigDecimal().stripTrailingZeros().toPlainString()) } ?: "—")
-            if(name in summary.partial) append("*")
-            if(name in update.conflicts) append(" · "+getString(R.string.sync_conflict))
-        }
-        if(summary.partial.isNotEmpty()) append("\n"+getString(R.string.sync_partial))
-    }
-}
 private val NutriApp.prefs get()=getSharedPreferences("wellness",Context.MODE_PRIVATE)
 private val NutriApp.automatic get()=prefs.getBoolean("auto",true)
 
@@ -68,7 +37,7 @@ class TodayJob: JobService() {
                     if (app.automatic && app.providers.connected("icu")) {
                         val task=currentCoroutineContext()
                         val sent=app.providers.sync(app.store) { task.isActive && app.automatic }
-                        if(task.isActive && app.automatic) lastSync.value=app.describe(sent)
+                        if(task.isActive && app.automatic) lastSync.value=uiTodayDescribe(app,sent)
                     }
                     false
                 } catch(e:Exception) {
@@ -87,66 +56,10 @@ class TodayJob: JobService() {
     }
 }
 
-@Composable fun TodaySync(settings:Boolean=false,day:String="",revision:String="") {
-    val app=LocalContext.current.applicationContext as NutriApp
-    if (!app.providers.connected("icu")) return
-    var auto by remember { mutableStateOf(app.automatic) }
-    var sending by remember { mutableStateOf(false) }
-    val result by lastSync.collectAsState()
-    val scope=rememberCoroutineScope()
-    val ctx=LocalContext.current
-    if(settings) {
-        Row(verticalAlignment=Alignment.CenterVertically) {
-            Label(stringResource(R.string.auto_today),Role.text,14,false,Modifier.weight(1f))
-            Switch(auto,{ enabled ->
-                auto=enabled
-                app.prefs.edit().putBoolean("auto",enabled).apply()
-                app.scheduleToday()
-            })
-        }
-        Label(stringResource(R.string.sync_hint),Role.hint,12)
-    }
-    fun send() {
-        sending=true
-        lastSync.value=""
-        scope.launch {
-            lastSync.value=try {
-                val sent=withContext(Dispatchers.IO) { app.providers.sync(app.store) }
-                app.describe(sent)
-            } catch(e:Exception) { ctx.getString(R.string.provider_error) }
-            finally { sending=false }
-        }
-    }
-    if(!settings) {
-        val change by app.providers.statusChanges.collectAsState()
-        val ok=remember(change,day,revision) { app.providers.synced(day,revision) }
-        val enabled=day==app.store.diary.today().toString() && !sending
-        val current=ok && !sending
-        val description=stringResource(when {
-            sending -> R.string.sync_pending
-            current -> R.string.synced
-            else -> R.string.sync_idle
-        })
-        val action=stringResource(R.string.sync_today)
-        Box(Modifier.size(42.dp).semantics { contentDescription=description }
-            .then(if(enabled) Modifier.clickable(role=androidx.compose.ui.semantics.Role.Button,onClickLabel=action) { send() } else Modifier),
-            contentAlignment=Alignment.Center) {
-            val logo=if(current) R.drawable.intervals_connected else R.drawable.intervals_gray
-            Image(painterResource(logo),contentDescription=null,modifier=Modifier.size(24.dp))
-        }
-        return
-    }
-    if(sending) LinearProgressIndicator(Modifier.fillMaxWidth())
-    else Action(stringResource(R.string.sync_today),Modifier.fillMaxWidth(),click=::send)
-    if(result.isNotEmpty()) {
-        var expanded by remember(result) { mutableStateOf(settings) }
-        val lines=result.lines()
-        if(lines.size==1) Label(result,Role.warning,12)
-        else Column(verticalArrangement=Arrangement.spacedBy(6.dp)) {
-            Action(lines.first()+if(expanded) "  ▴" else "  ▾",Modifier.fillMaxWidth()) { expanded=!expanded }
-            if(expanded) lines.drop(1).forEachIndexed { index,line ->
-                Label(line,macroRoles.getOrElse(index) { Role.hint },13)
-            }
-        }
-    }
+internal fun uiTodayProvider(ctx:UiContext)=(ctx.applicationContext as NutriApp).providers
+internal fun uiTodayStore(ctx:UiContext)=(ctx.applicationContext as NutriApp).store
+internal fun uiTodayAutomatic(ctx:UiContext)=(ctx.applicationContext as NutriApp).automatic
+internal fun uiSetTodayAutomatic(ctx:UiContext,enabled:Boolean) {
+    (ctx.applicationContext as NutriApp).prefs.edit().putBoolean("auto",enabled).apply()
 }
+internal val uiTodayResult get() = lastSync

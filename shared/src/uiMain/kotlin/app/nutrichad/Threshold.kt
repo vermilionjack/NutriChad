@@ -1,14 +1,13 @@
 package app.nutrichad
 
-import java.time.*
-import java.time.format.DateTimeFormatter
-import java.util.Locale
+import kotlin.math.pow
+
 
 data class Dose(val ms:Long,val mg:Double)
 fun estimate(doses:List<Dose>,now:Long,hours:Double,target:Double):Pair<Double,Long> {
     require(hours.isFinite() && hours>0 && target.isFinite() && target>0)
     val remaining=doses.asSequence().filter { it.ms<=now }.sumOf {
-        it.mg * Math.pow(2.0,-(now-it.ms)/3600000.0/hours)
+        it.mg * 2.0.pow(-(now-it.ms)/3600000.0/hours)
     }
     val minutes=if(remaining<=target) 0L else kotlin.math.ceil(hours*60*kotlin.math.log2(remaining/target)).toLong()
     return remaining to minutes
@@ -35,6 +34,6 @@ internal fun List<DiaryDose>.thresholdOn(day: String, now: Long, hours: Double, 
     if (mg <= target) return Threshold(mg, null)
     // Round the absolute crossing, not the delay, so the clock stays stable between refreshes.
     val delta = hours * 3600000 * (kotlin.math.log2(mg) - kotlin.math.log2(target))
-    val crossing = Instant.ofEpochMilli(Math.round(now + delta))
+    val crossing = Instant.ofEpochMilli(kotlin.math.floor(now + delta + 0.5).toLong())
     return Threshold(mg, crossing)
 }

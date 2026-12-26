@@ -21,12 +21,6 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.core.graphics.PathParser
 import androidx.core.graphics.withSave
 
-// Keep the same separation between the portrait and food text in the diary and PNG.
-internal fun Palette.foodSurface(watermark:Boolean):androidx.compose.ui.graphics.Color {
-    val surface=this[Role.foodBg]
-    return if(watermark) surface.copy(alpha=surface.alpha*0.88f) else surface
-}
-
 // Same path and even-odd cutouts as the adaptive launcher foreground.
 internal class Chad(ctx:Context,palette:Palette,opacity:Float=0.095f) {
     private val face=PathParser.createPathFromPathData(ctx.getString(R.string.chad_path))!!.apply {
@@ -44,13 +38,6 @@ internal class Chad(ctx:Context,palette:Palette,opacity:Float=0.095f) {
             drawPath(face,paint)
         }
     }
-}
-
-// Reflect each axis independently, preserving the distance travelled past a wall.
-internal fun reflectedPosition(distance:Float,limit:Float):Float {
-    if(limit<=0f) return 0f
-    val phase=distance%(2f*limit)
-    return if(phase<=limit) phase else 2f*limit-phase
 }
 
 @Composable internal fun DiaryPortrait(active:Boolean,empty:Boolean) {

@@ -1,7 +1,5 @@
 package app.nutrichad
 
-import java.math.RoundingMode
-import java.time.LocalDate
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
 
@@ -24,7 +22,7 @@ fun activities(json: String, day: LocalDate, start: LocalDate = day): List<Worko
         if (id.isNullOrBlank() || date == null || date < start.toString() || date > day.toString() || duration <= 0) null
         else Workout(id,date,field("type") ?: "Activity",duration,field("calories")?.toBigDecimalOrNull()
             ?.takeIf { it.signum()>=0 && it<=Int.MAX_VALUE.toBigDecimal() }
-            ?.setScale(0,RoundingMode.HALF_UP)?.toInt())
+            ?.setScale(0,UiHalfUp)?.toInt())
     }.distinctBy { it.id }
 
 fun Settings.merge(incoming: List<Workout>): Settings {
@@ -39,16 +37,17 @@ fun Settings.merge(incoming: List<Workout>): Settings {
 val nutritionFields=listOf("kcalConsumed","protein","fatTotal","carbohydrates")
 data class DailyNutrition(val values:JsonObject,val partial:Set<String>)
 
+@OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 fun dailyNutrition(items:List<Item>):DailyNutrition {
     val partial=mutableSetOf<String>()
     val totals=buildJsonObject {
         nutritionFields.forEachIndexed { index,name ->
             val known=items.mapNotNull { it.value(index) }
             if(known.isEmpty()) return@forEachIndexed
-            val sum=known.sumOf { it }.setScale(if(index==0) 0 else 2,RoundingMode.HALF_UP)
+            val sum=known.sumDecimals().setScale(if(index==0) 0 else 2,UiHalfUp)
             if(index==0 && sum>Int.MAX_VALUE.toBigDecimal()) return@forEachIndexed
             if(known.size!=items.size || items.any { index in it.snapshot.partial }) partial+=name
-            if(index==0) put(name,sum.toInt()) else put(name,sum)
+            if(index==0) put(name,sum.toInt()) else put(name,JsonUnquotedLiteral(sum.toPlainString()))
         }
     }
     return DailyNutrition(totals,partial)

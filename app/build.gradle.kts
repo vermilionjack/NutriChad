@@ -41,6 +41,7 @@ android {
     }
     sourceSets["main"].assets.srcDir("../themes")
     sourceSets["main"].java.srcDir("../shared/src/commonMain/kotlin")
+    sourceSets["main"].java.srcDir("../shared/src/uiMain/kotlin")
 }
 kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
 ksp { arg("room.schemaLocation", "$projectDir/schemas") }

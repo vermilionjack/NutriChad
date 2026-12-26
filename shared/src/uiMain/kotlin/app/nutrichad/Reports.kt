@@ -1,6 +1,5 @@
 package app.nutrichad
 
-import android.content.Context
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -8,16 +7,12 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.stringResource as tr
 import androidx.compose.ui.unit.dp
-import java.time.*
-import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
 
-fun dayContent(ctx: Context,day: LocalDate,data: ViewData,json: Boolean):String {
-    val labels=ctx.resources.getStringArray(R.array.extra_names)
+fun dayContent(ctx: UiContext,day: LocalDate,data: ViewData,json: Boolean):String {
+    val labels=uiStrings(ctx,R.array.extra_names)
     val rows=data.rows
     val items=rows.map { it.second.item }
     val fields=listOf("kcal","protein_g","fat_g","carbs_g")+labels.toList()
@@ -37,26 +32,28 @@ fun dayContent(ctx: Context,day: LocalDate,data: ViewData,json: Boolean):String 
                     put("id",row.second.id)
                     put("batchId",row.first.id)
                     put("meal",ctx.meals(data.settings).getOrNull(row.group(data.settings)))
-                    putJsonObject("nutrition") { fields.forEachIndexed { i,k -> put(k,item.value(i)) } }
+                    putJsonObject("nutrition") { fields.forEachIndexed { i,k ->
+                        val nutrient=item.value(i)
+                        if(nutrient==null) put(k,JsonNull) else put(k,nutrient)
+                    } }
                     putJsonArray("partial") { item.snapshot.partial.forEach { add(fields[it]) } }
                 }
             }
         }
         putJsonObject("totals") { fields.forEachIndexed { i,k ->
             val known=items.mapNotNull { it.value(i) }
-            if (known.isNotEmpty()) put(k,known.sumOf { it })
+            if (known.isNotEmpty()) put(k,known.sumDecimals())
         } }
     }.toString() else buildString {
-        val locale=ctx.resources.configuration.locales[0]
         fun List<Item>.valueAt(i:Int)=ctx.localized(total(i).replace(",0*","*").removeSuffix(",0"))
         fun List<Item>.energy()=ctx.getString(R.string.energy_value,valueAt(0))
         fun List<Item>.macros(units:Boolean=false)=listOf(R.string.short_p,R.string.short_f,R.string.short_c)
             .mapIndexed { i,label -> ctx.getString(label)+" "+valueAt(i+1)+(if(units) " "+ctx.unitName("г") else "") }
             .joinToString(" · ")
-        appendLine(day.format(DateTimeFormatter.ofPattern("d MMMM yyyy",locale))+" · "+items.energy())
+        appendLine(uiFormatDay(day,"d MMMM yyyy",ctx)+" · "+items.energy())
         if(rows.isEmpty()) appendLine(ctx.getString(R.string.empty_day)) else appendLine(items.macros(true))
         val names=ctx.meals(data.settings)+ctx.getString(R.string.free)
-        rows.groupBy { it.group(data.settings) }.toSortedMap().forEach { (index,group) ->
+        rows.groupBy { it.group(data.settings) }.entries.sortedBy { it.key }.forEach { (index,group) ->
             appendLine()
             if(data.settings.grouping!=0) {
                 val parts=group.map { it.second.item }
@@ -77,7 +74,7 @@ fun dayContent(ctx: Context,day: LocalDate,data: ViewData,json: Boolean):String 
 }
 
 @Composable fun Report(day: LocalDate,data: ViewData,store: Store,back: () -> Unit,saveModel:(Double,Double)->Unit,pick: (LocalDate) -> Unit) {
-    val ctx=LocalContext.current
+    val ctx=uiContext()
     var sharing by rememberSaveable(day) { mutableStateOf<String?>(null) }
     sharing?.let { DayShare(day,data,it) { sharing=null } }
     var from by rememberSaveable(day) { mutableStateOf(day.minusDays(6).toString()) }
@@ -86,7 +83,7 @@ fun dayContent(ctx: Context,day: LocalDate,data: ViewData,json: Boolean):String 
     val start=runCatching { LocalDate.parse(from) }.getOrNull()
     val end=runCatching { LocalDate.parse(to) }.getOrNull()
     val valid=start!=null && end!=null && start<=end && from.length==10 && to.length==10
-    val fields=listOf(tr(R.string.kcal),tr(R.string.protein_g),tr(R.string.fat_g),tr(R.string.carbs_g))+ctx.resources.getStringArray(R.array.extra_names)
+    val fields=listOf(tr(R.string.kcal),tr(R.string.protein_g),tr(R.string.fat_g),tr(R.string.carbs_g))+uiStrings(ctx,R.array.extra_names)
     val role=listOf(Role.energy,Role.protein,Role.fat,Role.carbs).getOrElse(metric) { Role.active }
     val color=colors[role]
     val result by produceState<Map<String,List<Item>>?>(null,from,to) {
@@ -99,7 +96,7 @@ fun dayContent(ctx: Context,day: LocalDate,data: ViewData,json: Boolean):String 
     val days=result.orEmpty()
     val stats=remember(days,metric) { days.mapValues { (_,items) ->
         val known=items.mapNotNull { it.value(metric) }
-        val sum=if(known.isEmpty()) null else known.sumOf { it }
+        val sum=if(known.isEmpty()) null else known.sumDecimals()
         sum to (metric!=18 && (items.size!=known.size || items.any { metric in it.snapshot.partial }))
     } }
     val values=stats.values.mapNotNull { it.first }
@@ -153,11 +150,11 @@ fun dayContent(ctx: Context,day: LocalDate,data: ViewData,json: Boolean):String 
                     else -> {
                         ReportValue(tr(R.string.logged_days),days.size.toString(),Role.hint)
                         if(values.isNotEmpty()) {
-                            val sum=values.sumOf { it }
+                            val sum=values.sumDecimals()
                             val partial=stats.values.any { it.second }
                             val suffix=if(partial) "*" else ""
                             ReportValue(tr(R.string.range_sum),ctx.localized(sum.display())+suffix,role)
-                            val avg=sum.divide(values.size.toBigDecimal(),1,java.math.RoundingMode.HALF_UP)
+                            val avg=sum.divide(values.size.toBigDecimal(),1,UiHalfUp)
                             ReportValue(tr(R.string.mean_day)+" ("+values.size+")",ctx.localized(avg.display())+suffix,role)
                             if(partial) Label(tr(R.string.partial),Role.warning,12)
                         } else if(metric!=18) Label(tr(R.string.incomplete),Role.hint) else Label("—",Role.hint)
@@ -217,7 +214,7 @@ fun dayContent(ctx: Context,day: LocalDate,data: ViewData,json: Boolean):String 
         if (days!=null && days in 1..365) Action(tr(R.string.save)) { save(settings.copy(retention=days)) }
         Action(tr(R.string.clear_log)) { ask=true }
         events.forEach {
-            val time=Instant.ofEpochMilli(it.ms).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("dd.MM.yy HH:mm:ss"))
+            val time=uiFormatTimestamp(it.ms,"dd.MM.yy HH:mm:ss")
             val stage = when (it.action) {
                 "add" -> tr(R.string.add)
                 "edit" -> tr(R.string.edit_line)
@@ -240,7 +237,7 @@ fun dayContent(ctx: Context,day: LocalDate,data: ViewData,json: Boolean):String 
 }
 
 @Composable fun Storage(store: Store,compact: Boolean,day: LocalDate,back: () -> Unit,apply: (String,(Archive)->Archive) -> Unit) {
-    val ctx=LocalContext.current
+    val ctx=uiContext()
     val snapshot by produceState<Archive?>(null) { value=withContext(Dispatchers.IO) { store.snapshot() } }
     val archive=snapshot ?: return LinearProgressIndicator()
     val days=remember(archive) { archive.days() }
@@ -278,8 +275,8 @@ fun dayContent(ctx: Context,day: LocalDate,data: ViewData,json: Boolean):String 
         val sizes=archive.photos.associate { it.id to it.size }
         val list=when(mode) {
             0 -> archive.photos.map { p -> Triple(p.id,archive.products.firstOrNull { it.photoId==p.id }?.name ?: p.id.take(8),p.size) }
-            1 -> days.map { (date,items) -> Triple(date,"$date · ${items.size}",items.sumOf { kotlinx.serialization.json.Json.encodeToString(Entry.serializer(),it).toByteArray().size }) }
-            else -> archive.products.filter { it.id !in used }.map { Triple(it.id,it.name,(sizes[it.photoId] ?: 0)+Json.encodeToString(Product.serializer(),it).toByteArray().size) }
+            1 -> days.map { (date,items) -> Triple(date,"$date · ${items.size}",items.sumOf { kotlinx.serialization.json.Json.encodeToString(Entry.serializer(),it).encodeToByteArray().size }) }
+            else -> archive.products.filter { it.id !in used }.map { Triple(it.id,it.name,(sizes[it.photoId] ?: 0)+Json.encodeToString(Product.serializer(),it).encodeToByteArray().size) }
         }
         list.sortedBy { if (descending) -it.third else it.third }
     }

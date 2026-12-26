@@ -1,0 +1,494 @@
+package app.nutrichad
+
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.*
+import androidx.compose.ui.*
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.*
+import kotlinx.serialization.*
+import kotlinx.serialization.json.Json
+
+@Serializable data class Session(val date: String, val page: String = "day", val draft: Draft? = null,
+    val edit: Item? = null, val index: Int = -1, val id: String = "", val photo: String? = null,
+    val seed: String = "", val tab: Int = 0)
+private val sessionSaver = Saver<Session,String>({ Json.encodeToString(it) },{ Json.decodeFromString<Session>(it) })
+
+internal val LocalUiStore = staticCompositionLocalOf<Store?> { null }
+@Composable internal fun uiComposeStore():Store = LocalUiStore.current ?: uiTodayStore(uiContext())
+
+@Composable fun App(store: Store, files: Files, themes: Themes, api: Providers) {
+    val ctx = uiContext()
+    val diary = store.diary
+    var s by rememberSaveable(stateSaver = sessionSaver) { mutableStateOf(Session(diary.today().toString())) }
+    val day = LocalDate.parse(s.date)
+    var data by remember { mutableStateOf(ViewData()) }
+    var preview by remember { mutableStateOf<String?>(null) }
+    var repeat by remember { mutableStateOf<Item?>(null) }
+    var message by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var gate by remember { mutableStateOf<ImportGate?>(null) }
+    var confirmStop by remember { mutableStateOf(false) }
+    var pending by remember { mutableStateOf<Plan?>(null) }
+    var discard by remember { mutableStateOf(false) }
+    var seen by rememberSaveable { mutableStateOf(diary.today().toString()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(10000)
+            val now=diary.today().toString()
+            if (!busy && preview==null && s.page=="day" && now!=seen) {
+                if (s.date==seen) s=Session(now)
+                seen=now
+            }
+        }
+    }
+    val scope = rememberCoroutineScope()
+    fun <T> work(task: () -> T, success: (T) -> Unit) {
+        if (busy) return
+        busy = true
+        message = ""
+        scope.launch {
+            try {
+                success(withContext(Dispatchers.IO) {
+                    val started=coreNanoTime()
+                    try { task() } catch (e: Exception) {
+                        runCatching { store.log("operation",started,e::class.simpleName ?: "Exception") }
+                        throw e
+                    }
+                })
+            } catch (e: Exception) {
+                message = when (e) {
+                    is SerializationException -> ctx.getString(R.string.bad_json)
+                    is IllegalStateException -> ctx.problem(e, R.string.failed)
+                    is IllegalArgumentException -> ctx.problem(e, R.string.invalid)
+                    else -> ctx.getString(R.string.io_error, e::class.simpleName ?: "Exception")
+                }
+            } finally { gate = null; confirmStop = false; busy = false }
+        }
+    }
+    LaunchedEffect(s.date) {
+        val date = s.date
+        data = data.copy(rows = emptyList(),revision = "")
+        data = withContext(Dispatchers.IO) { store.load(date) }
+    }
+    fun home() {
+        val old = s
+        s = Session(old.date)
+        scope.launch(Dispatchers.IO) {
+            (old.draft?.items.orEmpty().mapNotNull { it.snapshot.photoId } + listOfNotNull(old.photo))
+                .distinct().forEach { store.temp(it).delete() }
+        }
+    }
+    fun back() {
+        message = ""
+        when {
+            gate != null -> confirmStop = true
+            busy -> Unit
+            preview != null -> preview = null
+            s.page=="integrations" && s.draft!=null -> s=s.copy(page="workouts")
+            s.page=="workouts" && s.draft!=null -> s=s.copy(page="add")
+            s.page == "editor" -> s = s.copy(page = "add",edit = null)
+            s.page=="add" && s.draft?.items?.isNotEmpty()==true -> discard=true
+            s.page=="themes" -> s=s.copy(page="style")
+            s.page in listOf("style","integrations","storage","journal","compact","schedule") -> s = s.copy(page = "settings")
+            else -> home()
+        }
+    }
+    fun reload(action: () -> Unit) {
+        val date=s.date
+        work({ action(); store.load(date) }) { data=it; s=Session(date) }
+    }
+    fun commit(d: Draft) {
+        if (d.items.isEmpty()) { message = ctx.getString(R.string.select_first); return }
+        work({ store.confirm(d); store.load(d.day) }) {
+            data = it
+            home()
+            s = Session(d.day)
+        }
+    }
+    val photoPicker = rememberUiPickPhoto { file ->
+        if (file != null) work({ files.photo(file) }) { s = s.copy(photo = it) }
+    }
+    var photoMenu by rememberSaveable { mutableStateOf(false) }
+    val camera = rememberUiCapturePhoto({ file, cleanup ->
+        if (file != null && !busy) work({ try { files.photo(file) } finally { cleanup() } }) { s=s.copy(photo=it) }
+        else cleanup()
+    }, { message=ctx.getString(R.string.no_camera) })
+    val themePicker = rememberUiOpenDocument(arrayOf("*/*")) { file ->
+        if (file != null) work({ files.theme(file).also { themes.resolve(it) } }) { preview = it }
+    }
+    var sharing by rememberSaveable(day) { mutableStateOf<String?>(null) }
+    val output = rememberUiExportZip { file ->
+        if (file != null) work({ files.export(file) }) { message = ctx.getString(R.string.saved) }
+    }
+    val input = rememberUiOpenDocument(arrayOf("*/*")) { file ->
+        if (file != null) {
+            val token=ImportGate()
+            gate=token
+            work({ files.prepare(file,themes,token) }) { pending=it }
+        }
+    }
+    UiBackHandler(s.page != "day" || busy) { back() }
+    val addState = rememberSaveableStateHolder()
+    LaunchedEffect(s.draft == null) { if (s.draft == null) addState.removeState("add") }
+    val active = preview ?: data.settings.active ?: themes.black
+    val palette = remember(active) { themes.resolve(active) }
+    UiSystemBars(palette)
+    CompositionLocalProvider(LocalPalette provides palette, LocalUiStore provides store) {
+        MaterialTheme(colorScheme = darkColorScheme(primary = colors[Role.a],onPrimary = colors[Role.ink],
+            background = colors[Role.bg],surface = colors[Role.dialog],onSurface = colors[Role.dialogText],
+            onSurfaceVariant = colors[Role.dim],error = colors[Role.danger])) {
+            if(photoMenu) AlertDialog(onDismissRequest={ photoMenu=false },title={ Text(tr(R.string.photo)) },
+                text={ Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                    Action(tr(R.string.pick_image),Modifier.fillMaxWidth()) {
+                        photoMenu=false
+                        photoPicker()
+                    }
+                    Action(tr(R.string.camera_photo),Modifier.fillMaxWidth()) {
+                        photoMenu=false
+                        camera()
+                    }
+                } },confirmButton={ TextButton({ photoMenu=false }) { Text(tr(R.string.cancel)) } })
+            sharing?.let { DayShare(day,data,it) { sharing=null } }
+            Column(Modifier.fillMaxSize().background(colors[Role.bg]).safeDrawingPadding().imePadding()
+                .padding(horizontal = 6.dp, vertical = 2.dp)) {
+                if (message.isNotBlank()) Label("$message   ×",Role.warning,14,true,
+                    Modifier.fillMaxWidth().clickable { message = "" }.padding(8.dp))
+                val draft = s.draft
+                val candidate = preview
+                when {
+                    candidate != null -> key(candidate) {
+                        Preview(themes.parse(candidate).name,store,day,data.settings.hideChad,{ preview = null }) {
+                            val settings = data.settings.copy(themes = (data.settings.themes+candidate).distinct(),active = candidate)
+                            work({ store.apply(settings) }) { data = data.copy(settings = settings); preview = null }
+                        }
+                    }
+                    s.page=="workouts" -> {
+                        if(draft!=null) AddHeader(day,true,::back) {
+                            if(draft.items.isEmpty()) home() else back()
+                        }
+                        Workouts(day,data.settings,store,api,::back,
+                            { s=s.copy(page="integrations") },{ data=it },draft!=null)
+                    }
+                    s.page=="report" -> Report(day,data,store,::back,{ hours,target ->
+                        work({
+                            store.changeSettings { it.copy(caffeineHours=hours,caffeineTarget=target) }
+                            store.load(day.toString())
+                        }) { data=it }
+                    }) { s=Session(it.toString()) }
+                    s.page=="schedule" -> Schedule(data.settings,::back) { reload { store.apply(it) } }
+                    s.page=="journal" -> Journal(store,data.settings,::back) { updated ->
+                        work({ store.apply(updated) }) { data=data.copy(settings=updated) }
+                    }
+                    s.page=="storage" || s.page=="compact" -> Storage(store,s.page=="compact",day,::back) { action,transform ->
+                        reload { store.update(action,transform) }
+                    }
+                    s.page=="entry" -> {
+                        val row=data.rows.find { it.second.id==s.id }
+                        if (row==null) Action(tr(R.string.back),click=::back)
+                        else EditLine(row,data.settings,::back,{ portion,minute,meal,date,caffeine ->
+                            reload { store.edit(row.second,portion,minute,meal,date,caffeine) }
+                        },{ val id=s.id; reload { store.update("delete") { it.discard("entry",setOf(id)) } } },
+                            { repeat=it })
+                    }
+                    s.page == "integrations" -> Integrations(day,data,api,store,{ data = it },::back)
+                    s.page == "settings" -> Column(Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Action("‹  NutriChad",click = ::back)
+                        Label(ctx.getString(R.string.settings),Role.headerText,24,true)
+                        Action(tr(R.string.style_menu),Modifier.fillMaxWidth()) { s=s.copy(page="style") }
+                        Action(ctx.getString(R.string.integrations),Modifier.fillMaxWidth()) { s = s.copy(page = "integrations") }
+                        Goal(data.settings) { updated ->
+                            work({ store.apply(updated) }) {
+                                data = data.copy(settings = updated)
+                                message = ctx.getString(R.string.saved_goal)
+                            }
+                        }
+                        Action(tr(R.string.schedule),Modifier.fillMaxWidth()) { s=s.copy(page="schedule") }
+                        Label(ctx.getString(R.string.transfer),Role.headerText,17,true)
+                        Action(ctx.getString(R.string.export_zip),Modifier.fillMaxWidth(),true) { output("NutriChad-$day.zip") }
+                        Action(ctx.getString(R.string.import_zip),Modifier.fillMaxWidth()) { input() }
+                        Label(tr(R.string.backup_new),Role.dim)
+                        Action(tr(R.string.storage),Modifier.fillMaxWidth()) { s=s.copy(page="storage") }
+                        Action(tr(R.string.compress),Modifier.fillMaxWidth()) { s=s.copy(page="compact") }
+                        Action(tr(R.string.journal),Modifier.fillMaxWidth()) { s=s.copy(page="journal") }
+                    }
+                    s.page=="style" -> Column(Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                        Action(tr(R.string.back_settings),click=::back)
+                        Label(tr(R.string.style_menu),Role.headerText,24,true)
+                        Action(tr(R.string.theme),Modifier.fillMaxWidth()) { s=s.copy(page="themes") }
+                        val hidden=data.settings.hideChad
+                        Row(Modifier.fillMaxWidth().background(colors[Role.card],rounded)
+                            .clickable {
+                                val updated=data.settings.copy(hideChad=!hidden)
+                                work({ store.apply(updated) }) { data=data.copy(settings=updated) }
+                            }.padding(horizontal=14.dp,vertical=6.dp),verticalAlignment=Alignment.CenterVertically) {
+                            Label(tr(R.string.hide_chad),Role.text,16,true,Modifier.weight(1f))
+                            Switch(hidden,onCheckedChange=null)
+                        }
+                    }
+                    s.page == "themes" -> Column(Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Action("‹  "+tr(R.string.style_menu),click=::back)
+                        Label(ctx.getString(R.string.theme),Role.headerText,24,true)
+                        (listOf(themes.black,themes.gruvbox)+data.settings.themes).distinct().forEach { theme ->
+                            Action(remember(theme) { themes.parse(theme).name },Modifier.fillMaxWidth(),theme == active) { preview = theme }
+                        }
+                        Action(ctx.getString(R.string.import_json),Modifier.fillMaxWidth()) { themePicker() }
+                    }
+                    s.page == "calendar" -> Calendar(day,data.days,{ s = Session(it.toString()) },::back)
+                    draft != null && s.page == "editor" -> Editor(s.edit,s.id,store,s.photo,
+                        { photoMenu=true },::back,s.seed,{s=s.copy(photo=null)},data.settings,draft.meal,editing=s.index>=0) { item,changed,only ->
+                        val list = draft.items.toMutableList()
+                        if (s.index < 0) list.add(item) else list[s.index] = item
+                        val current = (data.products + draft.changes).lastOrNull { it.id == s.id }
+                        val updated = if (changed && current != null) {
+                            item.copy(snapshot = item.snapshot.copy(revision = current.revision+1))
+                        } else item
+                        list[if (s.index < 0) list.lastIndex else s.index] = updated
+                        val changes = if (changed || current == null) draft.changes.filterNot { it.id == s.id }+updated.snapshot else draft.changes
+                        if (only) {
+                            work({ store.saveProduct(updated.snapshot); store.load(draft.day) }) {
+                                data=it
+                                s=s.copy(page="add",draft=draft.copy(changes=draft.changes.filterNot { it.id==updated.snapshot.id }),edit=null)
+                            }
+                        } else s = s.copy(page = "add",draft = draft.copy(items = list,changes = changes),edit = null)
+                    }
+                    draft != null -> addState.SaveableStateProvider("add") { Add(draft,data.products,emptyList(),store,{ s = s.copy(draft = it) },{ item,i ->
+                        if (item?.snapshot?.compressed==true) {
+                            if (i<0) s=s.copy(draft=draft.copy(items=draft.items+item))
+                        } else if (item != null && item.snapshot.id.isEmpty()) {
+                            val id = diary.id()
+                            s = s.copy(page = "editor",seed="",edit=item.copy(snapshot=item.snapshot.copy(id=id)),index=-1,id=id,photo=null)
+                        } else s = s.copy(page = "editor",seed="",edit = item,index = i,id = item?.snapshot?.id ?: diary.id(),
+                            photo = item?.snapshot?.photoId)
+                    },{ commit(draft) },::back,api,s.tab,data.settings,{s=s.copy(page="workouts")},saveRemote={ product ->
+                        work({ store.saveProduct(product); store.load(draft.day) }) { data=it }
+                    }) { seed ->
+                        s=s.copy(page="editor",edit=null,photo=null,index=-1,id=diary.id(),seed=seed)
+                    } }
+                    else -> Day(day,data,{ s = Session(it.toString()) },
+                        { s = s.copy(page = "settings") },{ s = s.copy(page = "calendar") },
+                        { s = Session(s.date,"add",diary.open(day)) },{ percent ->
+                            work({ store.displayMode(percent) }) { data = data.copy(settings = it) }
+                        },{ page ->
+                            when(page) {
+                                "json","txt","png" -> sharing=page
+                                "search" -> s=Session(s.date,"add",diary.open(day),tab=1)
+                                else -> s=s.copy(page=page)
+                            }
+                        },{ mode ->
+                            val updated=data.settings.copy(grouping=mode)
+                            work({ store.apply(updated) }) { data=data.copy(settings=updated) }
+                        },{ entry -> s=s.copy(page="entry",id=entry.id) },sync=api.connected("icu"),animateChad=sharing==null,delete={ entry ->
+                            reload { store.update("delete") { it.discard("entry",setOf(entry.id)) } }
+                        }) { item -> commit(diary.open(day).copy(items=listOf(item))) }
+                }
+            }
+            if (busy) AlertDialog(
+                onDismissRequest = { if (gate != null) confirmStop = true },
+                title = { Text(if (gate == null) ctx.getString(R.string.saving) else ctx.getString(R.string.importing)) },
+                text = { LinearProgressIndicator(Modifier.fillMaxWidth()) },
+                confirmButton = { if (gate != null) TextButton({ confirmStop = true }) { Text(ctx.getString(R.string.stop)) } }
+            )
+            repeat?.let { old ->
+                val latest = data.products.first { it.id == old.snapshot.id }
+                AlertDialog(onDismissRequest = { repeat = null },title = { Text(old.snapshot.name) },
+                    text = { Column {
+                        PhotoView(old.snapshot.photoId,store)
+                        listOf(old,Item(latest)).distinctBy { it.snapshot.revision }.forEachIndexed { i,item ->
+                            val desc = if (i == 0) ctx.getString(R.string.original) else ctx.getString(R.string.current)
+                            Label("$desc · ${ctx.localized(item.portion.amount.raw())} ${ctx.unitName(item.portion.unit)}")
+                            NutrientLine(item)
+                            Action(ctx.getString(R.string.repeat_food)) { repeat = null; commit(diary.open(day).copy(items = listOf(item))) }
+                        }
+                    } },confirmButton = { TextButton({ repeat = null }) { Text(ctx.getString(R.string.close)) } })
+            }
+            if (discard) Confirm(tr(R.string.discard),tr(R.string.discard_hint),tr(R.string.discard_yes),{ discard=false }) {
+                discard=false; home()
+            }
+            pending?.let { plan ->
+                Confirm(tr(R.string.import_title),
+                    tr(R.string.merge_info,plan.added,plan.overlaps,plan.products,plan.missing,plan.blocked,plan.deleted)+"\n\n"+tr(R.string.merge_hint),
+                    tr(R.string.restore),{ pending=null; plan.file.delete() }) {
+                    pending=null
+                    val token=ImportGate()
+                    gate=token
+                    work({
+                        try { store.publish(plan,token::commit) to store.load(s.date) }
+                        finally { plan.file.delete() }
+                    }) {
+                        data=it.second
+                        s=Session(s.date)
+                        message=ctx.getString(R.string.restored,it.first)
+                    }
+                }
+            }
+            if (confirmStop) AlertDialog(onDismissRequest = { confirmStop = false },title = { Text(ctx.getString(R.string.stop_import)) },
+                confirmButton = { TextButton({ gate?.cancel(); confirmStop = false }) { Text(ctx.getString(R.string.abort)) } },
+                dismissButton = { TextButton({ confirmStop = false }) { Text(ctx.getString(R.string.resume)) } })
+        }
+    }
+}
+
+@Composable fun Day(day: LocalDate, data: ViewData, pick: (LocalDate) -> Unit,
+                    settings: () -> Unit, calendar: () -> Unit, add: () -> Unit,
+                    toggle: (Boolean) -> Unit,
+                    navigate: (String) -> Unit, mode: (Int) -> Unit, edit: (Entry) -> Unit, sync:Boolean=false,animateChad:Boolean=false, delete:(Entry)->Unit={}, use: (Item) -> Unit) {
+    val ctx = uiContext()
+    val rows=data.rows
+    val current=data.settings
+    var menu by remember { mutableStateOf(false) }
+    var formats by remember { mutableStateOf(false) }
+    Column(Modifier.pointerInput(day) {
+        var distance=0f
+        detectHorizontalDragGestures(onDragStart={distance=0f},onDragEnd={
+            if (kotlin.math.abs(distance)>45.dp.toPx()) pick(day.plusDays(if (distance<0) 1 else -1))
+        }) { _,dx -> distance+=dx }
+    }) {
+        Row(verticalAlignment=Alignment.CenterVertically) {
+            HeaderButton("‹",description=tr(R.string.prev_day)) { pick(day.minusDays(1)) }
+            Box(Modifier.weight(1f).clickable(onClickLabel=tr(R.string.open_calendar),onClick=calendar).heightIn(min=42.dp),contentAlignment=Alignment.Center) {
+                Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                    Glyph.calendar.draw(Role.dim,17)
+                    Label(day.label("EE, d MMMM"),Role.headerText,16,true)
+                }
+            }
+            HeaderButton("›",description=tr(R.string.next_day)) { pick(day.plusDays(1)) }
+            if(sync) TodaySync(day=day.toString(),revision=data.revision)
+            Box {
+                HeaderButton("⋯",description=tr(R.string.day_menu)) { menu=true }
+                DropdownMenu(menu,{menu=false},shape=rounded,containerColor=colors[Role.card]) {
+                    @Composable fun option(name:String,glyph:Glyph?=null,click:()->Unit) {
+                        DropdownMenuItem({ Text(name,color=colors[if(glyph==Glyph.pct) Role.energy else Role.text]) },{ menu=false; click() },leadingIcon=glyph?.let { { it.draw(Role.dim) } })
+                    }
+                    option(tr(R.string.stats_title),Glyph.stats) { navigate("report") }
+                    option(tr(R.string.groups),Glyph.meals) { navigate("schedule") }
+                    Box(Modifier.width(280.dp).padding(horizontal=8.dp)) { GroupModes(current.grouping,mode={ menu=false; mode(it) }) }
+                    HorizontalDivider(color=colors[Role.line])
+                    option(tr(R.string.goal_progress)+" · "+tr(if(current.showPercent) R.string.amount_mode else R.string.percent_mode),Glyph.pct) { toggle(!current.showPercent) }
+                    option(tr(R.string.settings),Glyph.gear,settings)
+                    HorizontalDivider(color=colors[Role.line])
+                    option(tr(R.string.share_action)) { formats=true }
+                }
+                DropdownMenu(formats,{formats=false},shape=rounded,containerColor=colors[Role.card]) {
+                    DropdownMenuItem({ Label("‹  "+tr(R.string.share_action),Role.active,15,true) },
+                        { formats=false; menu=true })
+                    HorizontalDivider(color=colors[Role.line])
+                    listOf("JSON" to "json","TXT" to "txt","IMG" to "png").forEach { (label,format) ->
+                        DropdownMenuItem({ Label("$label · $day",Role.text,15,true) },
+                            { formats=false; navigate(format) })
+                    }
+                }
+            }
+        }
+        Summary(rows,current,day.toString(),toggle) { navigate("workouts") }
+        val names=ctx.meals(current)+tr(R.string.free)
+        val groups=remember(rows,current) { rows.groupBy { it.group(current) }.entries.sortedBy { it.key } }
+        DiaryCells(null) { Label(tr(R.string.product_column),Role.dim,13,true) }
+        val visible=!current.hideChad
+        key(day) {
+            val list=rememberLazyListState()
+            val surface=colors.foodSurface(visible)
+            val compact=uiScreenHeightDp()<700
+            val addHeight=if(compact) 48.dp else 56.dp
+            val addInset=if(compact) 6.dp else 12.dp
+            val mealGap=if(compact) 4.dp else 8.dp
+            val firstGroup=groups.firstOrNull()?.key
+            // Paint the card surfaces below the moving layer and all content above it.
+            Box(Modifier.weight(1f).fillMaxWidth().clipToBounds().drawBehind {
+                val gap=diaryGap.roundToPx()
+                val radius=CornerRadius(diaryRadius.toPx())
+                for(row in list.layoutInfo.visibleItemsInfo) {
+                    if(row.contentType=="food" && row.size>gap) {
+                        drawRoundRect(surface,Offset(0f,row.offset.toFloat()),
+                            Size(size.width,(row.size-gap).toFloat()),radius)
+                    }
+                }
+            }) {
+                if(visible) DiaryPortrait(animateChad && !menu && !formats,rows.isEmpty())
+                LazyColumn(Modifier.fillMaxSize(),state=list,
+                    contentPadding=PaddingValues(bottom=addHeight+addInset+mealGap)) {
+                    if(rows.isEmpty()) item { Label(tr(R.string.empty_day),Role.dim,15) }
+                    groups.forEach { (i,group) ->
+                        if(current.grouping!=0) item {
+                            Spacer(Modifier.height(if(i==firstGroup) 2.dp else mealGap))
+                            DiaryCells(remember(group) { group.map { it.second.item } },watermark=visible) {
+                                listOf(Glyph.morning,Glyph.noon,Glyph.evening).getOrNull(i)?.let {
+                                    it.draw(Role.dim,15)
+                                    Spacer(Modifier.width(4.dp))
+                                }
+                                Label(names[i],Role.protein,13,true,Modifier.weight(1f))
+                            }
+                            Spacer(Modifier.height(mealGap))
+                        }
+                        items(group,key={it.second.id},contentType={"food"}) { row ->
+                            val item=row.second.item
+                            DiaryLine(item,row.time().toLocalTime().toString().take(5),{edit(row.second)},{use(item)},{delete(row.second)})
+                        }
+                    }
+                }
+                val title=tr(R.string.add)
+                val pill=androidx.compose.foundation.shape.CircleShape
+                Box(Modifier.align(Alignment.BottomCenter).padding(bottom=addInset)
+                    .size(114.dp,addHeight).shadow(6.dp,pill).clip(pill)
+                    .background(colors[Role.button]).clickable(onClickLabel=title,onClick=add)
+                    .semantics { contentDescription=title },contentAlignment=Alignment.Center) {
+                    Glyph.add.draw(Role.buttonText,34)
+                }
+            }
+        }
+    }
+}
+
+@Composable fun ColumnScope.Preview(name: String,store: Store,day: LocalDate,hideChad:Boolean,cancel: () -> Unit,apply: () -> Unit) {
+    val ctx = uiContext()
+    var page by remember { mutableStateOf(0) }
+    var date by remember { mutableStateOf(day) }
+    val product = remember(ctx) { Product("sample",ctx.getString(R.string.pear),Portion(number("100"),"г"),
+        Nutrients(number("57"),number("0.4"),number("0.1"),number("15"))) }
+    var draft by remember { mutableStateOf(store.diary.open(date)) }
+    var demoSettings by remember { mutableStateOf(Settings(hideChad=hideChad,goal = 2250,proteinGoal = 150*SCALE,
+        fatGoal = 75*SCALE,carbsGoal = 300*SCALE)) }
+    val sample = remember { store.diary.confirm(draft.copy(items = listOf(Item(product)))) }
+    UiBackHandler(true) { cancel() }
+    Label(name,Role.headerText,17,true)
+    val colorsForContrast = colors
+    fun contrast(a: Role,b: Role): Float {
+        val x = colorsForContrast[a].luminance()
+        val y = colorsForContrast[b].luminance()
+        return (maxOf(x,y)+0.05f)/(minOf(x,y)+0.05f)
+    }
+    if (contrast(Role.text,Role.bg) < 4.5f || contrast(Role.buttonText,Role.button) < 4.5f)
+        Label(ctx.getString(R.string.contrast),Role.warning)
+    Column(Modifier.weight(1f)) {
+        when (page) {
+            0 -> Day(date,ViewData(listOf(product),listOf(sample.first to sample.second.first()),listOf(day.toString()),demoSettings),
+                { date = it },cancel,{ page = 2 },{ page = 1 },{ demoSettings = demoSettings.copy(showPercent = it) },{page=1},{demoSettings=demoSettings.copy(grouping=it)},{page=1}) { page = 1 }
+            1 -> Add(draft,listOf(product),sample.second.map { sample.first.diaryDay to it.item },store,{ draft = it },{ item,_ ->
+                draft = draft.copy(items = draft.items+(item ?: Item(product)))
+            },{ page = 0 },{ page = 0 })
+            else -> Calendar(date,listOf(day.toString()),{ date = it; page = 0 },{ page = 0 })
+        }
+    }
+    Row(Modifier.padding(top = 8.dp),horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Action(ctx.getString(R.string.cancel),Modifier.weight(1f),click = cancel)
+        Action(ctx.getString(R.string.apply_theme),Modifier.weight(1f),true,click=apply)
+    }
+}

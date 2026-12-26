@@ -1,7 +1,5 @@
 package app.nutrichad
 
-import java.math.BigDecimal
-import java.math.RoundingMode.HALF_UP
 import kotlinx.serialization.Serializable
 
 private val mass = mapOf("г" to "1","kg" to "1000","mg" to "0.001","oz" to "28.349523125","lb" to "453.59237")
@@ -10,9 +8,9 @@ private val volume = mapOf("мл" to "1","l" to "1000","cl" to "10","dl" to "100
     "impFlOz" to "28.4130625","usTsp" to "4.92892159375","usTbsp" to "14.78676478125",
     "auTbsp" to "20","impCup" to "284.130625")
 
-private fun BigDecimal.over(other:BigDecimal) = divide(other,30,HALF_UP)
-private fun BigDecimal.plain() = setScale(36,HALF_UP).stripTrailingZeros().toPlainString()
-private fun BigDecimal.fixed() = movePointRight(6).setScale(0,HALF_UP).longValueExact()
+private fun BigDecimal.over(other:BigDecimal) = divide(other,30,UiHalfUp)
+private fun BigDecimal.plain() = setScale(36,UiHalfUp).stripTrailingZeros().toPlainString()
+private fun BigDecimal.fixed() = movePointRight(6).setScale(0,UiHalfUp).longValueExact()
 private fun String.decimal() = runCatching { number(this).raw().toBigDecimal() }.getOrNull()?.takeIf { it.signum()>0 }
 
 // One unit of 'from' expressed in 'to'. Never assume a density of one.

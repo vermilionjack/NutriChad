@@ -15,7 +15,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
       - name: Check UI colors
         run: |
-          if grep -En 'Color\(|0x[0-9A-Fa-f]{6}|Color\.(Black|White|Red)|== "(Gruvbox|AMOLED Black)"' app/src/main/java/app/nutrichad/{Widgets,Add,MainActivity}.kt; then exit 1; fi
+          if grep -En 'Color\(|0x[0-9A-Fa-f]{6}|Color\.(Black|White|Red)|== "(Gruvbox|AMOLED Black)"' shared/src/uiMain/kotlin/app/nutrichad/{Widgets,Add,App}.kt app/src/main/java/app/nutrichad/MainActivity.kt; then exit 1; fi
       - run: ./gradlew testDebugUnitTest assembleDebug lintDebug assembleStaging assembleDebugAndroidTest --continue
       - uses: actions/upload-artifact@v4
         if: always()

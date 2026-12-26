@@ -1,31 +1,26 @@
 package app.nutrichad
 
-import java.math.BigDecimal
-import java.math.RoundingMode.HALF_UP
-import java.text.Normalizer
-import java.time.*
-import java.util.UUID
-import kotlinx.serialization.Serializable
+internal fun Iterable<BigDecimal>.sumDecimals() = fold(BigDecimal.ZERO) { acc, item -> acc + item }
 
-fun BigDecimal.display() = setScale(1, HALF_UP).toPlainString().replace('.', ',')
-fun String.key() = Normalizer.normalize(lowercase(), Normalizer.Form.NFD)
+fun BigDecimal.display() = setScale(1, UiHalfUp).toPlainString().replace('.', ',')
+fun String.key() = normalizeCoreText(lowercase())
     .replace(Regex("\\p{M}+"), "").trim()
 
-private object JvmDecimalMath : DecimalMath<BigDecimal> {
+private object CoreDecimalMath : DecimalMath<BigDecimal> {
     override fun decimal(text: String) = text.toBigDecimal()
     override fun multiply(left: BigDecimal, right: BigDecimal) = left.multiply(right)
-    override fun divide(left: BigDecimal, right: BigDecimal, scale: Int) = left.divide(right, scale, HALF_UP)
+    override fun divide(left: BigDecimal, right: BigDecimal, scale: Int) = left.divide(right, scale, UiHalfUp)
     override fun add(left: BigDecimal, right: BigDecimal) = left.add(right)
-    override fun round(value: BigDecimal, scale: Int) = value.setScale(scale, HALF_UP).toPlainString()
+    override fun round(value: BigDecimal, scale: Int) = value.setScale(scale, UiHalfUp).toPlainString()
 }
-fun Item.value(index: Int): BigDecimal? = value(index, JvmDecimalMath)
+fun Item.value(index: Int): BigDecimal? = value(index, CoreDecimalMath)
 
 fun List<Item>.total(index: Int): String {
-    val result = totalValue(index, JvmDecimalMath)
+    val result = totalValue(index, CoreDecimalMath)
     return (result.amount?.display() ?: "—") + if (index != 18 && result.partial) "*" else ""
 }
 class Diary(val clock: Clock = Clock.systemUTC(), val zone: () -> ZoneId = { ZoneId.systemDefault() },
-            val id: () -> String = { UUID.randomUUID().toString() }) {
+            val id: () -> String = { coreUuid() }) {
     fun today() = LocalDate.now(clock.withZone(zone()))
     fun open(day: LocalDate) = Draft(id(), day.toString())
     fun confirm(d: Draft): Pair<Batch,List<Entry>> {
@@ -38,7 +33,7 @@ class Diary(val clock: Clock = Clock.systemUTC(), val zone: () -> ZoneId = { Zon
 
 data class GoalProgress(val amount: BigDecimal?, val target: BigDecimal?, val partial: Boolean) {
     val percent: BigDecimal? = if (amount == null || target == null) null
-        else amount.movePointRight(2).divide(target,1,HALF_UP)
+        else amount.movePointRight(2).divide(target,1,UiHalfUp)
 
     fun value(asPercent: Boolean): String {
         val n = (if (asPercent) percent else amount) ?: return "—"
@@ -50,7 +45,7 @@ fun List<Item>.progress(settings: Settings,day: String): List<GoalProgress> {
     val targets = listOf(settings.target(day)?.toBigDecimal()) +
         settings.macros().map { it?.let { n -> BigDecimal.valueOf(n,6) } }
     return targets.mapIndexed { i,target ->
-        val result = totalValue(i, JvmDecimalMath)
+        val result = totalValue(i, CoreDecimalMath)
         val sum = if (isEmpty()) BigDecimal.ZERO else result.amount
         GoalProgress(sum,target,result.partial)
     }
@@ -65,9 +60,9 @@ fun macroCalories(grams:List<Long?>):Long =
 fun macroDisplay(grams:Long,index:Int,mode:Int,goal:Int?):String {
     val g=BigDecimal.valueOf(grams,6)
     return when(mode) {
-        1 -> g.divide(gramsPerPound,8,HALF_UP)
+        1 -> g.divide(gramsPerPound,8,UiHalfUp)
         2 -> g.multiply((100*kcalPerGram[index]).toBigDecimal()).divide(
-            requireNotNull(goal).toBigDecimal(),6,HALF_UP)
+            requireNotNull(goal).toBigDecimal(),6,UiHalfUp)
         else -> g
     }.stripTrailingZeros().toPlainString()
 }
@@ -81,9 +76,9 @@ fun macroGrams(input:String,index:Int,mode:Int,goal:Int?):Long? = runCatching {
         1 -> v.multiply(gramsPerPound)
         2 -> {
             require(goal in 1..99999 && v<=100.toBigDecimal())
-            v.multiply(requireNotNull(goal).toBigDecimal()).divide((100*kcalPerGram[index]).toBigDecimal(),6,HALF_UP)
+            v.multiply(requireNotNull(goal).toBigDecimal()).divide((100*kcalPerGram[index]).toBigDecimal(),6,UiHalfUp)
         }
         else -> v
     }
-    grams.movePointRight(6).setScale(0,HALF_UP).longValueExact().also { require(it in 1 until SCALE*100000000) }
+    grams.movePointRight(6).setScale(0,UiHalfUp).longValueExact().also { require(it in 1 until SCALE*100000000) }
 }.getOrNull()

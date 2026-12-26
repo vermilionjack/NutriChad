@@ -1,11 +1,10 @@
 package app.nutrichad
 
-import android.content.Context
 
 // Unit identifiers are part of the v1 backup contract.
-fun Context.unitName(id: String) = if (id.startsWith("named:")) id.removePrefix("named:") else (resources.getStringArray(R.array.units) + resources.getStringArray(R.array.more_units))[units.indexOf(id)]
+fun UiContext.unitName(id: String) = if (id.startsWith("named:")) id.removePrefix("named:") else (uiStrings(this,R.array.units) + uiStrings(this,R.array.more_units))[units.indexOf(id)]
 
-fun Context.problem(error: Exception, fallback: Int): String {
+fun UiContext.problem(error: Exception, fallback: Int): String {
     val code = error.message.orEmpty()
     return when (code.substringBefore(':')) {
         "cancelled" -> getString(R.string.cancelled)
@@ -18,6 +17,6 @@ fun Context.problem(error: Exception, fallback: Int): String {
     }
 }
 
-fun Context.localized(value: String) =
-    if (resources.configuration.locales[0].language == "ru") value.replace('.', ',')
+fun UiContext.localized(value: String) =
+    if (uiLanguage(this) == "ru") value.replace('.', ',')
     else value.replace(',', '.')

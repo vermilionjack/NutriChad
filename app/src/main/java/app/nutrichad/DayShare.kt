@@ -7,151 +7,15 @@ import android.graphics.Paint
 import android.graphics.Typeface
 import android.text.TextPaint
 import android.text.TextUtils
-import androidx.compose.foundation.*
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
 import android.text.StaticLayout
 import java.io.*
 import java.util.zip.*
-import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.stringResource as tr
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.FileProvider
 import androidx.core.graphics.createBitmap
 import androidx.core.graphics.withTranslation
-import androidx.compose.ui.text.AnnotatedString
 import kotlinx.coroutines.*
-import java.time.LocalDate
-
-@Composable fun DayShare(day:LocalDate,data:ViewData,format:String,close:()->Unit) {
-    val ctx=LocalContext.current
-    val palette=colors
-    val scope=rememberCoroutineScope()
-    var text by remember { mutableStateOf<AnnotatedString?>(null) }
-    var image by remember { mutableStateOf<DayPoster?>(null) }
-    var copied by remember { mutableStateOf(false) }
-    var cached by remember(day,data,format,palette) { mutableStateOf<android.net.Uri?>(null) }
-    var sending by remember { mutableStateOf(false) }
-    var failed by remember { mutableStateOf(false) }
-    LaunchedEffect(day,format,data,palette) {
-        try {
-            if(format=="png") image=withContext(Dispatchers.Default) { dayImage(ctx,day,data,palette) }
-            else text=withContext(Dispatchers.Default) { tintedNutrients(dayContent(ctx,day,data,format=="json"),palette) }
-        } catch(e:CancellationException) { throw e }
-        catch(_:Exception) { failed=true }
-    }
-    Dialog(close,DialogProperties(usePlatformDefaultWidth=false)) {
-        Column(Modifier.fillMaxSize().background(colors[Role.bg]).safeDrawingPadding().padding(horizontal=if(format=="png") 3.dp else 12.dp,vertical=12.dp),
-            verticalArrangement=Arrangement.spacedBy(10.dp)) {
-            val controls=Modifier.fillMaxWidth().padding(horizontal=if(format=="png") 9.dp else 0.dp)
-            Action("‹  $day  ·  "+format.uppercase(),controls,click=close)
-            val poster=image
-            LaunchedEffect(copied) {
-                if(copied) {
-                    delay(4500)
-                    copied=false
-                }
-            }
-            fun deliver(copy:Boolean) {
-                if(sending) return
-                sending=true
-                failed=false
-                scope.launch {
-                    try {
-                        val content=text?.text
-                        val mime=when(format) {
-                            "png" -> "image/png"
-                            "json" -> "application/json"
-                            else -> "text/plain"
-                        }
-                        val stream=content==null || (!copy && content.length>100000)
-                        val uri=if(!stream) null else cached ?: withContext(Dispatchers.IO) {
-                            val dir=File(ctx.cacheDir,"day-images").apply { mkdirs() }
-                            dir.listFiles()?.filter { it.lastModified()<System.currentTimeMillis()-86400000 }?.forEach { it.delete() }
-                            val file=File.createTempFile("NutriChad-$day-", ".$format",dir)
-                            file.outputStream().buffered().use { out ->
-                                if(content!=null) out.write(content.toByteArray())
-                                else requireNotNull(poster).writeTo(out)
-                            }
-                            FileProvider.getUriForFile(ctx,ctx.packageName+".days",file)
-                        }.also { cached=it }
-                        val title="NutriChad $day"
-                        val clip=if(uri!=null) ClipData.newUri(ctx.contentResolver,title,uri)
-                            else ClipData.newPlainText(title,content)
-                        if(copy) {
-                            ctx.getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
-                            copied=true
-                        } else {
-                            val send=Intent(Intent.ACTION_SEND).apply {
-                                type=if(uri==null) "text/plain" else mime
-                                putExtra(Intent.EXTRA_TITLE,title)
-                                if(uri!=null) {
-                                    putExtra(Intent.EXTRA_STREAM,uri)
-                                    clipData=clip
-                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                } else putExtra(Intent.EXTRA_TEXT,content)
-                            }
-                            ctx.startActivity(Intent.createChooser(send,null))
-                        }
-                    } catch(e:CancellationException) { throw e }
-                    catch(_:Exception) { failed=true }
-                    finally { sending=false }
-                }
-            }
-            if(text!=null || poster!=null || failed) {
-                Column(Modifier.align(Alignment.CenterHorizontally).widthIn(max=420.dp).padding(horizontal=10.dp),
-                    verticalArrangement=Arrangement.spacedBy(6.dp)) {
-                    if(failed) Label(tr(R.string.failed),Role.warning)
-                    if(sending) LinearProgressIndicator(Modifier.fillMaxWidth())
-                    if(text!=null || poster!=null) Row(horizontalArrangement=Arrangement.spacedBy(12.dp)) {
-                        ShareButton(tr(if(copied) R.string.day_copied else R.string.copy_day),Glyph.copy,
-                            Modifier.weight(1f),false) { deliver(true) }
-                        ShareButton(tr(R.string.share_action),Glyph.share,Modifier.weight(1f),true) { deliver(false) }
-                    }
-                }
-            }
-            // Keep actions in the safe top area, independent of the scrollable preview height.
-            if(poster!=null) {
-                LazyColumn(Modifier.weight(1f).fillMaxWidth(),contentPadding=PaddingValues(bottom=32.dp)) {
-                    items(poster.count) { i ->
-                        val part by produceState<Bitmap?>(null,poster,i) {
-                            value=withContext(Dispatchers.Default) { poster.render(i) }
-                        }
-                        val size=Modifier.fillMaxWidth().aspectRatio(1080f/poster.heightAt(i))
-                        part?.let { Image(it.asImageBitmap(),tr(R.string.day_image),size,filterQuality=androidx.compose.ui.graphics.FilterQuality.Medium) } ?: Spacer(size)
-                    }
-                }
-            } else Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom=32.dp)) {
-                if(!failed && text==null) LinearProgressIndicator()
-                text?.let { SelectionContainer { Text(it,Modifier.fillMaxWidth()
-                    .background(colors[Role.field],rounded).padding(12.dp),color=colors[Role.fieldText]) } }
-            }
-        }
-    }
-}
-
-@Composable private fun ShareButton(title:String,icon:Glyph,modifier:Modifier,primary:Boolean,click:()->Unit) {
-    val ink=if(primary) Role.buttonText else Role.text
-    Surface(onClick=click,modifier=modifier,shape=rounded,shadowElevation=8.dp,
-        border=BorderStroke(1.dp,colors[if(primary) Role.button else Role.dim]),
-        color=colors[if(primary) Role.button else Role.card],contentColor=colors[ink]) {
-        Row(Modifier.heightIn(min=56.dp).padding(horizontal=6.dp,vertical=8.dp),
-            horizontalArrangement=Arrangement.Center,verticalAlignment=Alignment.CenterVertically) {
-            icon.draw(ink,19)
-            Spacer(Modifier.width(6.dp))
-            Label(title,ink,14,true)
-        }
-    }
-}
 
 internal class DayPoster(val height:Int,private val draw:(Canvas,Int,Int)->Unit) {
     private val strip=2048
@@ -284,4 +148,45 @@ internal fun dayImage(ctx:Context,day:LocalDate,data:ViewData,palette:Palette):D
             if(filled>0) box(x,y+21,filled,14,role)
         }
     }
+}
+
+private class AndroidDayPoster(val value:DayPoster):UiDayPoster {
+    override val count get()=value.count
+    override fun heightAt(i:Int)=value.heightAt(i)
+    override fun render(i:Int)=value.render(i).asImageBitmap()
+}
+internal fun uiDayPoster(ctx:UiContext,day:LocalDate,data:ViewData,palette:Palette):UiDayPoster =
+    AndroidDayPoster(dayImage(ctx,day,data,palette))
+
+internal suspend fun uiDeliverDayShare(ctx:UiContext,day:LocalDate,format:String,content:String?,
+    poster:UiDayPoster?,cached:UiFile?,copy:Boolean):UiFile? {
+    val mime=when(format) { "png" -> "image/png"; "json" -> "application/json"; else -> "text/plain" }
+    val stream=content==null || (!copy && content.length>100000)
+    val uri=if(!stream) null else cached ?: withContext(Dispatchers.IO) {
+        val dir=File(ctx.cacheDir,"day-images").apply { mkdirs() }
+        dir.listFiles()?.filter { it.lastModified()<System.currentTimeMillis()-86400000 }?.forEach { it.delete() }
+        val file=File.createTempFile("NutriChad-$day-", ".$format",dir)
+        file.outputStream().buffered().use { out ->
+            if(content!=null) out.write(content.toByteArray())
+            else (requireNotNull(poster) as AndroidDayPoster).value.writeTo(out)
+        }
+        FileProvider.getUriForFile(ctx,ctx.packageName+".days",file)
+    }
+    val title="NutriChad $day"
+    val clip=if(uri!=null) ClipData.newUri(ctx.contentResolver,title,uri)
+        else ClipData.newPlainText(title,content)
+    if(copy) ctx.getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
+    else {
+        val send=Intent(Intent.ACTION_SEND).apply {
+            type=if(uri==null) "text/plain" else mime
+            putExtra(Intent.EXTRA_TITLE,title)
+            if(uri!=null) {
+                putExtra(Intent.EXTRA_STREAM,uri)
+                clipData=clip
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            } else putExtra(Intent.EXTRA_TEXT,content)
+        }
+        ctx.startActivity(Intent.createChooser(send,null))
+    }
+    return uri ?: cached
 }

@@ -2,7 +2,6 @@ package app.nutrichad
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.clickable
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -10,9 +9,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.*
@@ -22,11 +18,11 @@ import kotlinx.coroutines.*
 
 @Composable
 internal fun CaffeineIndicator(modifier:Modifier,rows:List<DiaryRow>,day:String,settings:Settings) {
-    val store=(LocalContext.current.applicationContext as NutriApp).store
+    val store=uiComposeStore()
     val hours=settings.caffeineHours
     val target=settings.caffeineTarget
-    val context=LocalContext.current
-    val locale=LocalConfiguration.current.locales[0]
+    val context=uiContext()
+    val locale=uiLocale(context)
     val reading by key(day,rows,hours,target) {
         produceState<Pair<Threshold,String?>?>(null,locale) {
             val history=withContext(Dispatchers.IO) { store.diaryDoses() }
@@ -37,7 +33,7 @@ internal fun CaffeineIndicator(modifier:Modifier,rows:List<DiaryRow>,day:String,
                         it to it.clockLabel(store.diary.zone(),locale)
                     }
                 }
-                delay(60000L-Math.floorMod(now,60000L))
+                delay(60000L-((now%60000L+60000L)%60000L))
             }
         }
     }
@@ -46,7 +42,7 @@ internal fun CaffeineIndicator(modifier:Modifier,rows:List<DiaryRow>,day:String,
         Spacer(modifier)
         return
     }
-    val dose=stringResource(R.string.residual_mg,Math.round(result.first.remainingMg).toString())
+    val dose=stringResource(R.string.residual_mg,kotlin.math.floor(result.first.remainingMg+0.5).toLong().toString())
     val threshold=target.toBigDecimal().stripTrailingZeros().toPlainString()
     val clock=result.second
     val status=clock ?: "✓"
@@ -58,7 +54,7 @@ internal fun CaffeineIndicator(modifier:Modifier,rows:List<DiaryRow>,day:String,
     val ink=colors[Role.summaryText]
     // Measure only the new content. The enclosing Row allocates exactly the former spacer width.
     Layout(modifier=modifier.clickable {
-        android.widget.Toast.makeText(context,hint,android.widget.Toast.LENGTH_LONG).show()
+        uiToast(context,hint,true)
     }.clearAndSetSemantics { contentDescription=description },content={
         Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(4.dp)) {
             Icon(painterResource(R.drawable.caffeine_cup),null,Modifier.size(14.dp),tint=ink)

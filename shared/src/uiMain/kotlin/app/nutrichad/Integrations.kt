@@ -6,16 +6,13 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
-import java.time.LocalDate
 import kotlinx.coroutines.*
 
 @Composable fun Goal(settings: Settings,save: (Settings) -> Unit) {
     var value by rememberSaveable(settings.goal) { mutableStateOf(settings.goal?.toString().orEmpty()) }
-    val ctx = LocalContext.current
+    val ctx = uiContext()
     var mode by rememberSaveable { mutableIntStateOf(if(settings.goalPercent && settings.goal!=null) 2 else if(settings.pounds) 1 else 0) }
     var pounds by rememberSaveable { mutableStateOf(settings.pounds) }
     // Only edits change canonical grams. Switching units just formats this snapshot.
@@ -75,7 +72,7 @@ import kotlinx.coroutines.*
 }
 
 @Composable private fun Connection(api: Providers,food: Boolean,run: (() -> String) -> Unit) {
-    val context = LocalContext.current
+    val context = uiContext()
     val code = if (food) "food" else "icu"
     var mode by rememberSaveable { mutableIntStateOf(0) }
     val direct = food && mode == 0
@@ -84,11 +81,10 @@ import kotlinx.coroutines.*
     var url by remember { mutableStateOf("") }
     val ready = api.connected(code)
     if(food && ready) {
-        val prefs=context.getSharedPreferences("lookup",android.content.Context.MODE_PRIVATE)
-        var auto by remember { mutableStateOf(prefs.getBoolean("auto",true)) }
+        var auto by remember { mutableStateOf(uiLookupAuto(context)) }
         Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
             Label(stringResource(R.string.auto_food),Role.text,14,false,Modifier.weight(1f))
-            Switch(auto,{ auto=it; prefs.edit().putBoolean("auto",it).apply() })
+            Switch(auto,{ auto=it; uiSetLookupAuto(context,it) })
         }
         if(auto) Label(stringResource(R.string.search_notice),Role.hint,12)
     }
@@ -96,7 +92,7 @@ import kotlinx.coroutines.*
     if (ready) {
         Label(stringResource(R.string.connected),Role.energy)
         Action(stringResource(R.string.disconnect)) {
-            run { api.disconnect(code); if(!food) (context.applicationContext as NutriApp).scheduleToday(); "" }
+            run { api.disconnect(code); if(!food) uiScheduleToday(context); "" }
         }
     } else {
         if (food) Chips(listOf(stringResource(R.string.fs_direct),"HTTPS Proxy"),mode) {
@@ -105,19 +101,19 @@ import kotlinx.coroutines.*
             secret = ""
             url = ""
         }
-        Label(stringResource(if (direct) R.string.fs_hint else if (food) R.string.food_hint else R.string.icu_hint),Role.hint)
-        if (food) Field(stringResource(if (direct) R.string.fs_login else R.string.proxy_url),url,Modifier.fillMaxWidth()) { url = it }
+        Label(if (direct) uiFoodDirectHint(context) else stringResource(if (food) R.string.food_hint else R.string.icu_hint),Role.hint)
+        if (food) Field(if (direct) uiFoodDirectLoginLabel(context) else stringResource(R.string.proxy_url),url,Modifier.fillMaxWidth()) { url = it }
         OutlinedTextField(secret,{ secret = it },Modifier.fillMaxWidth(),singleLine = true,
             visualTransformation = PasswordVisualTransformation(),shape = rounded,
-            label = { Text(stringResource(if (direct) R.string.fs_password else if (food) R.string.proxy_token else R.string.key)) })
-        if (direct) Field(stringResource(R.string.fs_device),deviceId,Modifier.fillMaxWidth()) { deviceId = it }
+            label = { Text(if (direct) uiFoodDirectSecretLabel(context) else stringResource(if (food) R.string.proxy_token else R.string.key)) })
+        if (direct && uiFoodDirectDeviceInput()) Field(stringResource(R.string.fs_device),deviceId,Modifier.fillMaxWidth()) { deviceId = it }
         Action(stringResource(R.string.connect),Modifier.fillMaxWidth(),true) {
             val fid = deviceId.trim()
             val value = if (direct) secret else secret.trim()
             val origin = if (direct) url.trim() else url.trim().trimEnd('/')
             secret = ""
             run {
-                if (direct) api.connectMobile(origin,value,fid) else if (food) api.connectFood(origin,value) else { api.connect(value); (context.applicationContext as NutriApp).scheduleToday() }
+                if (direct) api.connectMobile(origin,value,fid) else if (food) api.connectFood(origin,value) else { api.connect(value); uiScheduleToday(context) }
                 context.getString(R.string.connected)
             }
         }
@@ -126,7 +122,7 @@ import kotlinx.coroutines.*
 
 @Composable fun Integrations(day: LocalDate,data: ViewData,api: Providers,store: Store,
                             refresh: (ViewData) -> Unit, back: () -> Unit) {
-    val ctx = LocalContext.current
+    val ctx = uiContext()
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("") }

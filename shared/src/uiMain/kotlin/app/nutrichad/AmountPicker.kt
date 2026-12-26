@@ -5,8 +5,6 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.stringResource as tr
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
@@ -24,7 +22,7 @@ internal fun rememberAmount(initial:()->AmountDraft) =
 @Composable
 internal fun MissingEquivalent(draft:AmountDraft,change:(AmountDraft)->Unit) {
     val target=draft.pending ?: return
-    val ctx=LocalContext.current
+    val ctx=uiContext()
     if(unitRatio(target,draft.base,"1")!=null) {
         Field(tr(R.string.density),draft.density,Modifier.fillMaxWidth(),true) {
             change(draft.copy(density=it,equivalent=""))

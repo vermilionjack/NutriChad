@@ -17,29 +17,10 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.ui.unit.dp
-import java.time.LocalDate
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.compose.ui.res.stringResource as tr
-import com.journeyapps.barcodescanner.ScanContract
-import com.journeyapps.barcodescanner.ScanOptions
+import kotlinx.coroutines.*
 
 @Composable private fun CodeScanner(read:(String)->Unit) {
-    val prompt=tr(R.string.scan)
-    val ctx=androidx.compose.ui.platform.LocalContext.current
-    val scanner=rememberLauncherForActivityResult(ScanContract()) { result ->
-        val code=result.contents?.takeIf(::isGtin)
-        if(code==null) android.widget.Toast.makeText(ctx,R.string.scan_failed,android.widget.Toast.LENGTH_SHORT).show()
-        else code.let {
-            read(if(result.formatName=="UPC_E") com.google.zxing.oned.UPCEReader.convertUPCEtoUPCA(it) else it)
-        }
-    }
-    ScanButton {
-        scanner.launch(ScanOptions().setDesiredBarcodeFormats("EAN_8","EAN_13","UPC_A","UPC_E")
-            .setPrompt(prompt).setBeepEnabled(false).setOrientationLocked(false))
-    }
+    ScanButton(rememberUiBarcode(read))
 }
 
 @Composable private fun ScanButton(open:()->Unit) {
@@ -83,7 +64,7 @@ import com.journeyapps.barcodescanner.ScanOptions
 @Composable fun Add(d: Draft, catalog: List<Product>, history: List<Pair<String,Item>>, store: Store,
                     change: (Draft) -> Unit, edit: (Item?,Int) -> Unit, done: () -> Unit, back: () -> Unit, api: FoodLookup? = null,
                     initialTab: Int = 0, settings: Settings = Settings(), workouts:(()->Unit)?=null, saveRemote:((Product)->Unit)?=null, prefill: (String) -> Unit = {}) {
-    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val ctx = uiContext()
     var tab by rememberSaveable { mutableIntStateOf(initialTab) }
     var query by rememberSaveable { mutableStateOf("") }
     val browsingHistory=tab==2
@@ -227,7 +208,7 @@ import com.journeyapps.barcodescanner.ScanOptions
 @Composable fun Editor(original: Item?, id: String, store: Store, photo: String?, pick: () -> Unit,
                        back: () -> Unit, seed: String, remove: () -> Unit, settings: Settings, defaultMeal: Int?, editing:Boolean=false,
                        save: (Item,Boolean,Boolean) -> Unit) {
-    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val ctx = uiContext()
     val p = original?.snapshot
     val recent by produceState<Portion?>(null,id) {
         if(p!=null) value=withContext(Dispatchers.IO) { store.latest(id) }
@@ -253,7 +234,7 @@ import com.journeyapps.barcodescanner.ScanOptions
     var extras by rememberSaveable { mutableStateOf(List(15) { p?.nutrients?.extras?.get(it+4)?.raw().orEmpty() }) }
     var previousBase by rememberSaveable { mutableStateOf(base) }
     var previousUnit by rememberSaveable { mutableStateOf(unit) }
-    val extraLabels=ctx.resources.getStringArray(R.array.extra_names)
+    val extraLabels=uiStrings(ctx,R.array.extra_names)
     val barcodeList=codes.split(",").map { it.trim() }.filter { it.isNotBlank() }.distinct()
     var error by rememberSaveable { mutableStateOf(false) }
     val n = runCatching {
@@ -305,7 +286,7 @@ import com.journeyapps.barcodescanner.ScanOptions
             val recalculated=runCatching {
                 val multiplier=requireNotNull(factor(unit,previousUnit,density))
                 val converted=number(base).toBigDecimal().multiply(multiplier.toBigDecimal()).movePointLeft(6)
-                    .setScale(0,java.math.RoundingMode.HALF_UP).longValueExact()
+                    .setScale(0,UiHalfUp).longValueExact()
                 n?.scaled(number(previousBase),converted)
             }.getOrNull()
             if (recalculated!=null && n?.values()?.any { it!=null }==true) Action(tr(R.string.convert)) {
@@ -354,7 +335,7 @@ import com.journeyapps.barcodescanner.ScanOptions
             NutrientLine(item)
             extraLabels.forEachIndexed { i,label ->
                 item.value(i+4)?.let { total ->
-                    val shown=total.setScale(6,java.math.RoundingMode.HALF_UP).stripTrailingZeros().toPlainString()
+                    val shown=total.setScale(6,UiHalfUp).stripTrailingZeros().toPlainString()
                     Label(label+" · "+ctx.localized(shown))
                 }
             }

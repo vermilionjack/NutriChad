@@ -1,18 +1,12 @@
 package app.nutrichad
 
-import android.content.Context
-import android.content.Intent
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.stringResource as tr
 import androidx.compose.ui.unit.dp
-import java.time.*
-import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
 
@@ -31,14 +25,14 @@ import kotlinx.serialization.json.*
         names.forEachIndexed { i,name -> Action(name,primary=i==selected) { choose(i) } }
     }
 }
-fun Context.meals(s: Settings): List<String> {
-    val defaults = resources.getStringArray(R.array.meal_names)
+fun UiContext.meals(s: Settings): List<String> {
+    val defaults = uiStrings(this,R.array.meal_names)
     return s.mealNames.mapIndexed { i,n -> n.ifBlank { defaults[i] } }
 }
 @Composable fun Schedule(s: Settings,back: () -> Unit,save: (Settings) -> Unit) {
     var names by rememberSaveable { mutableStateOf(s.mealNames) }
     var times by rememberSaveable { mutableStateOf(s.starts.map(::minuteText)) }
-    val labels = LocalContext.current.resources.getStringArray(R.array.meal_names)
+    val labels = uiStrings(uiContext(),R.array.meal_names)
     Panel(tr(R.string.schedule),back) {
         repeat(4) { i ->
             AdaptiveCells(2, 336.dp) { column, modifier ->
@@ -55,7 +49,7 @@ fun Context.meals(s: Settings): List<String> {
 
 @Composable fun Workouts(day: LocalDate,s: Settings,store: Store,api: WorkoutSource,back: () -> Unit,
                          connect: () -> Unit,refresh: (ViewData) -> Unit,embedded:Boolean=false) {
-    val ctx = LocalContext.current
+    val ctx = uiContext()
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("") }
@@ -69,10 +63,10 @@ fun Context.meals(s: Settings): List<String> {
         scope.launch {
             try {
                 status=withContext(Dispatchers.IO) {
-                    val started=System.nanoTime()
+                    val started=coreNanoTime()
                     try { block().also { store.log("workouts",started) } }
                     catch (e: Exception) {
-                        runCatching { store.log("workouts",started,e.javaClass.simpleName) }
+                        runCatching { store.log("workouts",started,e::class.simpleName ?: "Exception") }
                         throw e
                     }
                 }
@@ -156,7 +150,7 @@ fun Context.meals(s: Settings): List<String> {
 
 @Composable fun EditLine(row: DiaryRow,s: Settings,back: () -> Unit,save: (Portion,Int,Int?,String,Long?) -> Unit,
                        delete: () -> Unit,repeatItem: (Item) -> Unit) {
-    val ctx=LocalContext.current
+    val ctx=uiContext()
     val item=row.second.item
     val original=item.portion
     var date by rememberSaveable { mutableStateOf(row.first.diaryDay) }
@@ -170,30 +164,27 @@ fun Context.meals(s: Settings): List<String> {
     var time by rememberSaveable { mutableStateOf(row.time().toLocalTime().toString().take(5)) }
     var group by rememberSaveable { mutableIntStateOf(item.meal ?: 4) }
     var ask by remember { mutableStateOf(false) }
+    val pickDate = rememberUiDatePicker(LocalDate.now()) { date = it.toString() }
     val minute=parseMinute(time)
     val next=runCatching {
         requireNotNull(amount.portion()).also { item.copy(portion=it).validate() }
     }.getOrNull()
     Panel(tr(R.string.edit_line),back) {
         Label(item.snapshot.name.ifBlank { tr(R.string.unknown) },Role.headerText,18,true)
-        PhotoView(item.snapshot.photoId,LocalContext.current.let { (it.applicationContext as NutriApp).store })
+        PhotoView(item.snapshot.photoId,uiComposeStore())
         AdaptiveCells(2, 434.dp) { column, modifier ->
             if (column == 0) Field(tr(R.string.amount,ctx.unitName(amount.unit)),amount.text,modifier,true) { draft=amount.typed(it) }
             else Field(tr(R.string.time_local),time,modifier) { time=it }
         }
-        Action(date,Modifier.fillMaxWidth()) {
-            val now=LocalDate.now()
-            android.app.DatePickerDialog(ctx,{ _,y,m,d -> date=LocalDate.of(y,m+1,d).toString() },
-                now.year,now.monthValue-1,now.dayOfMonth).show()
-        }
+        Action(date,Modifier.fillMaxWidth(),click=pickDate)
         UnitChooser(amount.unit,amount.choices()) { draft=draft.select(it) }
         Action(tr(R.string.extras)+(if(expanded) " ▴" else " ▾")) { expanded=!expanded }
         if(expanded) {
             val portion=next?.let { item.copy(portion=it,caffeineMg=null) }
-            val labels=ctx.resources.getStringArray(R.array.extra_names)
+            val labels=uiStrings(ctx,R.array.extra_names)
             fun value(index:Int):String {
                 val n=portion?.value(index) ?: return "—"
-                return ctx.localized(n.setScale(6,java.math.RoundingMode.HALF_UP).stripTrailingZeros().toPlainString())
+                return ctx.localized(n.setScale(6,UiHalfUp).stripTrailingZeros().toPlainString())
             }
             Column(Modifier.fillMaxWidth().background(colors[Role.card],rounded).padding(12.dp),
                 verticalArrangement=Arrangement.spacedBy(6.dp)) {
@@ -224,7 +215,7 @@ fun Context.meals(s: Settings): List<String> {
 }
 
 @Composable fun UnitChooser(unit: String,choices:List<String> = units,change: (String) -> Unit) {
-    val ctx=LocalContext.current
+    val ctx=uiContext()
     var expanded by remember { mutableStateOf(false) }
     Box {
         Action(ctx.unitName(unit)+" ▾") { expanded=true }

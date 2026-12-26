@@ -1,7 +1,5 @@
 package app.nutrichad
 
-import java.math.RoundingMode.HALF_UP
-import java.time.*
 import kotlinx.serialization.json.*
 
 typealias DiaryRow = Pair<Batch, Entry>
@@ -16,7 +14,7 @@ fun minuteText(minutes: Int) = LocalTime.ofSecondOfDay(minutes*60L).toString()
 
 fun Nutrients.scaled(old: Long,new: Long): Nutrients {
     require(old > 0 && new > 0)
-    fun scale(v: Long) = (v.toBigDecimal()*new.toBigDecimal()).divide(old.toBigDecimal(),0,HALF_UP)
+    fun scale(v: Long) = (v.toBigDecimal()*new.toBigDecimal()).divide(old.toBigDecimal(),0,UiHalfUp)
         .longValueExact().also { require(it in 0 until SCALE*100000000) }
     return Nutrients(kcal?.let(::scale),protein?.let(::scale),fat?.let(::scale),carbs?.let(::scale),
         extras.mapValues { scale(it.value) })
@@ -109,7 +107,7 @@ fun Archive.compact(range: Set<String>,diary: Diary,label: String): Archive {
                 val known = lines.mapNotNull { it.item.value(i) }
                 if (known.isEmpty()) continue
                 if (known.size != lines.size || lines.any { i in it.item.snapshot.partial }) partial.add(i)
-                put(i,known.sumOf { it }.stripTrailingZeros().toPlainString())
+                put(i,known.sumDecimals().stripTrailingZeros().toPlainString())
             }
         }
         val product = Product(diary.id(),label,Portion(SCALE,"порц."),Nutrients(null,null,null,null),
